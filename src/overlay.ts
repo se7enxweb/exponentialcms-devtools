@@ -1,6 +1,7 @@
 /**
  * `<exp-devtools>`: a small panel over the page with the request log, the cache tags, the schema hash and the
- * errors of a devtools store. Framework-free (a custom element), for development only: it refuses to mount unless
+ * errors of a devtools store, per request or per component (the "Components" view groups the requests by the
+ * `meta.component` they were sent with). Framework-free (a custom element), for development only: it refuses to mount unless
  * `enabled` is true, it is closed until opened (a button or the keyboard), and every value of the server is written
  * with textContent, never as HTML.
  *
@@ -8,7 +9,10 @@
  * importing this module touches no DOM (server rendering, tests with linkedom).
  */
 
-import { summarize, type DevtoolsEntry, type DevtoolsSnapshot, type DevtoolsStore } from './store.js';
+import { summarize, type DevtoolsComponentSummary, type DevtoolsEntry, type DevtoolsSnapshot, type DevtoolsStore } from './store.js';
+
+/** The two views of the panel: the request log, or the requests grouped by component. */
+export type DevtoolsOverlayView = 'requests' | 'components';
 
 /** What the overlay needs of a window (the browser's, or one of linkedom or happy-dom). */
 export interface OverlayWindowLike {
@@ -37,9 +41,11 @@ export interface DevtoolsOverlayOptions {
   rows?: number;
 }
 
-/** The element: `open`, `toggle()`, and the entry shown in detail. */
+/** The element: `open`, `toggle()`, the view, and the entry shown in detail. */
 export interface DevtoolsOverlayElement extends HTMLElement {
   open: boolean;
+  /** "requests" (the log, the default) or "components" (per component: requests, tags, schema, request id, errors). */
+  view: DevtoolsOverlayView;
   toggle(force?: boolean): void;
   /** Shows one request in detail (its id), or none. */
   select(id: number | undefined): void;
@@ -108,6 +114,10 @@ ${s}.bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin
 ${s}.bar .grow { flex: 1; }
 ${s}.muted { color: var(--muted); }
 ${s}.panel h2 { font-size: 12px; margin: 8px 0 4px; }
+${s}.panel h3 { font-size: 12px; margin: 8px 0 2px; }
+${s}.panel section.component { border-top: 1px solid var(--line); padding-top: 2px; }
+${s}.panel section.component.error h3 { color: var(--bad); }
+${s}.bar button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 ${s}.panel table { border-collapse: collapse; width: 100%; }
 ${s}.panel th, ${s}.panel td { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 ${s}.panel td.op { white-space: normal; word-break: break-all; }
@@ -191,6 +201,7 @@ export function defineDevtoolsOverlay(options: DevtoolsOverlayOptions): string |
     private scheduled = false;
     private selected: number | undefined;
     private isOpen = false;
+    private currentView: DevtoolsOverlayView = 'requests';
     private readonly onKey = (event: KeyboardEvent): void => {
       if (matches(hotkey, event)) {
         event.preventDefault();
@@ -206,6 +217,15 @@ export function defineDevtoolsOverlay(options: DevtoolsOverlayOptions): string |
 
     set open(value: boolean) {
       this.toggle(Boolean(value));
+    }
+
+    get view(): DevtoolsOverlayView {
+      return this.currentView;
+    }
+
+    set view(value: DevtoolsOverlayView) {
+      this.currentView = value === 'components' ? 'components' : 'requests';
+      this.render();
     }
 
     connectedCallback(): void {
@@ -307,6 +327,15 @@ export function defineDevtoolsOverlay(options: DevtoolsOverlayOptions): string |
         el(doc, 'span', `${snap.entries.length} requests${snap.dropped > 0 ? ` (${snap.dropped} older dropped)` : ''}`, 'muted'),
         el(doc, 'span', undefined, 'grow'),
       );
+      for (const [view, title] of [['requests', 'Requests'], ['components', 'Components']] as const) {
+        const tab = el(doc, 'button', title, `view-${view}`);
+        tab.setAttribute('type', 'button');
+        tab.setAttribute('aria-pressed', this.currentView === view ? 'true' : 'false');
+        tab.addEventListener('click', () => {
+          this.view = view;
+        });
+        bar.append(tab);
+      }
       const clear = el(doc, 'button', 'Clear', 'clear');
       clear.setAttribute('type', 'button');
       clear.addEventListener('click', () => {
@@ -328,10 +357,15 @@ export function defineDevtoolsOverlay(options: DevtoolsOverlayOptions): string |
         out.push(list);
       }
 
+      if (this.currentView === 'components') {
+        out.push(...this.components(snap));
+        return out;
+      }
+
       out.push(el(doc, 'h2', 'Requests'));
       const table = el(doc, 'table', undefined, 'log');
       const head = el(doc, 'tr');
-      for (const title of ['#', 'operation', 'status', 'ms', 'cache', 'retries', 'tags', 'errors']) {
+      for (const title of ['#', 'operation', 'component', 'status', 'ms', 'cache', 'retries', 'tags', 'errors']) {
         head.append(el(doc, 'th', title));
       }
       const thead = el(doc, 'thead');
@@ -353,6 +387,7 @@ export function defineDevtoolsOverlay(options: DevtoolsOverlayOptions): string |
         row.append(
           el(doc, 'td', String(entry.id)),
           el(doc, 'td', entry.operationName ?? entry.persistedId ?? (entry.documentHash ? `#${entry.documentHash}` : '-'), 'op'),
+          el(doc, 'td', entry.component ?? '-', 'component'),
           el(doc, 'td', entry.state === 'pending' ? '...' : String(entry.status ?? entry.errorKind ?? '-')),
           el(doc, 'td', entry.durationMs === undefined ? '-' : String(entry.durationMs)),
           el(doc, 'td', entry.cacheState ?? '-'),
@@ -390,11 +425,83 @@ export function defineDevtoolsOverlay(options: DevtoolsOverlayOptions): string |
       return out;
     }
 
+    /** The Components view: per component its requests, cache tags, schema hashes, last request id and errors. */
+    private components(snap: DevtoolsSnapshot): Node[] {
+      const doc = this.ownerDocument;
+      const groups = summarize(snap).components;
+      const out: Node[] = [el(doc, 'h2', 'Components')];
+      if (groups.length === 0) {
+        out.push(el(doc, 'p', 'No requests yet.', 'muted'));
+        return out;
+      }
+      if (groups.every((g) => g.component === undefined)) {
+        out.push(el(doc, 'p', 'No request named its component: pass meta: { component } (useQuery: devtoolsLabel).', 'muted'));
+      }
+      for (const group of groups) {
+        out.push(this.component(group));
+      }
+      return out;
+    }
+
+    private component(group: DevtoolsComponentSummary): HTMLElement {
+      const doc = this.ownerDocument;
+      const section = el(doc, 'section', undefined, group.errors > 0 ? 'component error' : 'component');
+      if (group.component !== undefined) {
+        section.setAttribute('data-component', group.component);
+      }
+      section.append(el(doc, 'h3', group.component ?? '(no component)'));
+      const counts = [`${group.count} requests`];
+      if (group.pending > 0) counts.push(`${group.pending} pending`);
+      if (group.errors > 0) counts.push(`${group.errors} errors`);
+      if (group.retries > 0) counts.push(`${group.retries} retries`);
+      const facts: [string, string][] = [
+        ['requests', counts.join(', ')],
+        ['schema', group.schemaHashes.length > 0 ? group.schemaHashes.join(', ') : '-'],
+        ['last request id', group.lastRequestId ?? '-'],
+        ['average', group.averageMs === undefined ? '-' : `${group.averageMs} ms`],
+      ];
+      if (group.labels.length > 0) {
+        facts.push(['labels', group.labels.join(', ')]);
+      }
+      if (group.errorCodes.length > 0) {
+        facts.push(['errors', group.errorCodes.map(({ code, count }) => `${code} ${count}`).join(', ')]);
+        facts.push(['last error', group.lastError ?? '-']);
+      }
+      const list = el(doc, 'ul', undefined, 'component-facts');
+      for (const [label, value] of facts) {
+        list.append(el(doc, 'li', `${label}: ${value}`));
+      }
+      section.append(list);
+      if (group.cacheTags.length > 0) {
+        const tags = el(doc, 'ul', undefined, 'tags component-tags');
+        for (const tag of group.cacheTags) {
+          tags.append(el(doc, 'li', tag));
+        }
+        section.append(tags);
+      }
+      // the newest requests of the component, each a link to its detail in the log
+      const links = el(doc, 'div', undefined, 'bar component-requests');
+      for (const id of group.entryIds.slice(-rows).reverse().slice(0, 10)) {
+        const link = el(doc, 'button', `#${id}`);
+        link.setAttribute('type', 'button');
+        link.setAttribute('data-id', String(id));
+        link.addEventListener('click', () => {
+          this.selected = id;
+          this.view = 'requests';
+        });
+        links.append(link);
+      }
+      section.append(links);
+      return section;
+    }
+
     private detail(entry: Readonly<DevtoolsEntry>): Node[] {
       const doc = this.ownerDocument;
       const out: Node[] = [el(doc, 'h2', `Request #${entry.id}`)];
       const facts: [string, string][] = [
         ['method', `${entry.method} ${entry.endpoint}`],
+        ['component', entry.component ?? '-'],
+        ['label', entry.label ?? '-'],
         ['document', entry.documentHash ?? '-'],
         ['persisted', entry.persistedId ?? '-'],
         ['request id', entry.requestId ?? '-'],

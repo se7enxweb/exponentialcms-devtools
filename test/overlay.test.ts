@@ -241,3 +241,63 @@ test('without shadow DOM every selector is scoped to the element', () => {
     }
   }
 });
+
+test('the Components view: per component its requests, tags, schema, last request id and errors, as text', async () => {
+  const { window } = dom();
+  const store = createDevtoolsStore();
+  store.add(entry({ component: 'ArticleList', label: 'news', cacheTags: ['ez-all', 'c87'], requestId: 'req-1' }));
+  store.add(entry({ component: '<img src=x onerror=alert(1)>', cacheTags: ['p2'], requestId: 'req-2' }));
+  store.add(entry({ component: 'ArticleList', cacheTags: ['c88'], schemaHash: 'ffffffffffff', requestId: 'req-3' }));
+  store.add(entry({ component: 'ArticleList', state: 'error', requestId: undefined, errorKind: 'graphql', errorCodes: ['FORBIDDEN'], errorMessage: '<script>x</script>' }));
+  store.add(entry({ requestId: 'req-5' }));
+  const element = mountDevtoolsOverlay({ store, enabled: true, window }) as DevtoolsOverlayElement;
+  element.toggle(true);
+  const root = rootOf(element);
+  assert.equal(element.view, 'requests');
+  assert.match(root.querySelector('tr[data-id="1"]')?.textContent ?? '', /ArticleList/, 'the log names the component');
+  (root.querySelector('button.view-components') as HTMLElement).click();
+  assert.equal(element.view, 'components');
+  assert.equal(root.querySelector('button.view-components')?.getAttribute('aria-pressed'), 'true');
+  assert.equal(root.querySelector('table.log'), null, 'the log is not shown');
+  const sections = [...root.querySelectorAll('section.component')];
+  assert.deepEqual(sections.map((s) => s.querySelector('h3')?.textContent), ['ArticleList', '<img src=x onerror=alert(1)>', '(no component)']);
+  const list = sections[0];
+  assert.equal(list?.getAttribute('class'), 'component error');
+  assert.equal(list?.getAttribute('data-component'), 'ArticleList');
+  const facts = list?.querySelector('ul.component-facts')?.textContent ?? '';
+  assert.match(facts, /requests: 3 requests, 1 errors/);
+  assert.match(facts, /schema: 19deb36636de, ffffffffffff/);
+  assert.match(facts, /last request id: req-3/);
+  assert.match(facts, /labels: news/);
+  assert.match(facts, /errors: FORBIDDEN 1/);
+  assert.match(facts, /last error: <script>x<\/script>/);
+  assert.deepEqual([...(list?.querySelectorAll('ul.component-tags li') ?? [])].map((li) => li.textContent), ['ez-all', 'c87', 'c88']);
+  assert.equal(root.querySelector('img'), null, 'markup stays text');
+  assert.equal(root.querySelector('script'), null);
+
+  // the store's changes reach the view
+  store.add(entry({ component: 'Menu', requestId: 'req-9' }));
+  await tick();
+  assert.equal(root.querySelector('section.component h3')?.textContent, 'Menu');
+
+  // a request link opens its detail in the log
+  (root.querySelector('section.component[data-component="ArticleList"] button[data-id="3"]') as HTMLElement).click();
+  assert.equal(element.view, 'requests');
+  assert.equal(root.querySelector('tr[data-id="3"]')?.getAttribute('aria-selected'), 'true');
+  assert.match(root.querySelector('ul.detail')?.textContent ?? '', /component: ArticleList/);
+});
+
+test('the Components view says how to name components when none is named', () => {
+  const { window } = dom();
+  const store = createDevtoolsStore();
+  const element = mountDevtoolsOverlay({ store, enabled: true, window }) as DevtoolsOverlayElement;
+  element.toggle(true);
+  element.view = 'components';
+  const root = rootOf(element);
+  assert.match(root.querySelector('section.panel')?.textContent ?? '', /No requests yet/);
+  store.add(entry());
+  element.view = 'components';
+  assert.match(root.querySelector('section.panel')?.textContent ?? '', /devtoolsLabel/);
+  element.view = 'bogus' as 'requests';
+  assert.equal(element.view, 'requests');
+});

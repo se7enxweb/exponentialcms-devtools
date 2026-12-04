@@ -10,8 +10,9 @@
  *   mountDevtoolsOverlay({ store: devtools.store, enabled: import.meta.env.DEV });
  */
 
-export { createDevtoolsStore, summarize } from './store.js';
+export { createDevtoolsStore, groupByComponent, summarize } from './store.js';
 export type {
+  DevtoolsComponentSummary,
   DevtoolsEntry,
   DevtoolsEntryInit,
   DevtoolsEvent,
@@ -22,7 +23,7 @@ export type {
   DevtoolsStoreOptions,
   DevtoolsSummary,
 } from './store.js';
-export { REDACTED, REDACTED_WORDS, devtoolsMiddleware, documentHash, isSecretName, isSecretValue, operationNameOf, redactVariables } from './middleware.js';
+export { REDACTED, REDACTED_WORDS, devtoolsMiddleware, documentHash, isSecretName, isSecretValue, metaOf, operationNameOf, redactVariables } from './middleware.js';
 export type { DevtoolsMiddleware, DevtoolsMiddlewareOptions } from './middleware.js';
 export { defineDevtoolsOverlay, mountDevtoolsOverlay, parseHotkey } from './overlay.js';
-export type { DevtoolsOverlayElement, DevtoolsOverlayOptions, OverlayWindowLike } from './overlay.js';
+export type { DevtoolsOverlayElement, DevtoolsOverlayOptions, DevtoolsOverlayView, OverlayWindowLike } from './overlay.js';

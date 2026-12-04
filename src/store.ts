@@ -45,6 +45,10 @@ export interface DevtoolsEntry {
   /** The extensions.code of each GraphQL error (FORBIDDEN, NOT_FOUND ...). */
   errorCodes: string[];
   errorMessage: string | undefined;
+  /** The component that asked (`meta.component` of the request: `useQuery(doc, vars, { devtoolsLabel })`). */
+  component?: string;
+  /** A free label of the request (`meta.label`). */
+  label?: string;
 }
 
 /** Something worth a look that is not a single request. */
@@ -227,6 +231,122 @@ export function createDevtoolsStore(options: DevtoolsStoreOptions = {}): Devtool
   };
 }
 
+/** What one component asked for: its requests, the cache tags, schema hashes and request ids of their answers. */
+export interface DevtoolsComponentSummary {
+  /** The component (`meta.component`); undefined collects the requests that named none. */
+  component: string | undefined;
+  /** The ids of its entries, oldest first. */
+  entryIds: number[];
+  count: number;
+  pending: number;
+  errors: number;
+  retries: number;
+  /** Every cache tag of its answers, each once, in the order first seen. */
+  cacheTags: string[];
+  /** Every schema hash of its answers, in the order seen (more than one: the schema changed under it). */
+  schemaHashes: string[];
+  /** The X-Request-Id of its newest answer that had one: the id to look for in the server log. */
+  lastRequestId: string | undefined;
+  /** The labels (`meta.label`) of its requests, each once. */
+  labels: string[];
+  /** The GraphQL error codes (or the error kind, without a code) and how often. */
+  errorCodes: { code: string; count: number }[];
+  /** The message of its newest error. */
+  lastError: string | undefined;
+  averageMs: number | undefined;
+  /** When its newest request started (epoch milliseconds). */
+  lastAt: number;
+}
+
+/**
+ * Groups the requests of a snapshot (or of the store) by the component that asked (`meta.component`): per
+ * component its requests, the union of their cache tags, the schema hashes, the last request id and the errors.
+ * The component seen most recently comes first; requests without a component come last, as `component:
+ * undefined`.
+ *
+ *   const client = createClient({ url, middleware: [devtools] });
+ *   await client.execute(doc, vars, { meta: { component: 'ArticleList' } });
+ *   const [list] = groupByComponent(devtools.store);
+ *   list.component      // 'ArticleList'
+ *   list.cacheTags      // ['ez-all', 'c87', 'p2']
+ *   list.lastRequestId  // 'a1b2c3'
+ */
+export function groupByComponent(source: DevtoolsSnapshot | Pick<DevtoolsStore, 'snapshot'>): DevtoolsComponentSummary[] {
+  const snap = 'snapshot' in source ? source.snapshot() : source;
+  const groups = new Map<string | undefined, { summary: DevtoolsComponentSummary; tags: Set<string>; codes: Map<string, number>; total: number; timed: number; last: number }>();
+  for (const entry of snap.entries) {
+    const key = entry.component;
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        summary: {
+          component: key,
+          entryIds: [],
+          count: 0,
+          pending: 0,
+          errors: 0,
+          retries: 0,
+          cacheTags: [],
+          schemaHashes: [],
+          lastRequestId: undefined,
+          labels: [],
+          errorCodes: [],
+          lastError: undefined,
+          averageMs: undefined,
+          lastAt: entry.startedAt,
+        },
+        tags: new Set<string>(),
+        codes: new Map<string, number>(),
+        total: 0,
+        timed: 0,
+        last: entry.id,
+      };
+      groups.set(key, group);
+    }
+    const summary = group.summary;
+    summary.entryIds.push(entry.id);
+    summary.count++;
+    summary.retries += entry.retries;
+    summary.lastAt = Math.max(summary.lastAt, entry.startedAt);
+    group.last = Math.max(group.last, entry.id);
+    if (entry.state === 'pending') {
+      summary.pending++;
+    } else if (entry.durationMs !== undefined) {
+      group.total += entry.durationMs;
+      group.timed++;
+    }
+    if (entry.state === 'error') {
+      summary.errors++;
+      summary.lastError = entry.errorMessage ?? entry.errorKind ?? summary.lastError;
+      for (const code of entry.errorCodes.length > 0 ? entry.errorCodes : [entry.errorKind ?? 'error']) {
+        group.codes.set(code, (group.codes.get(code) ?? 0) + 1);
+      }
+    }
+    for (const tag of entry.cacheTags) {
+      if (!group.tags.has(tag)) {
+        group.tags.add(tag);
+        summary.cacheTags.push(tag);
+      }
+    }
+    if (entry.schemaHash && !summary.schemaHashes.includes(entry.schemaHash)) {
+      summary.schemaHashes.push(entry.schemaHash);
+    }
+    if (entry.requestId) {
+      summary.lastRequestId = entry.requestId;
+    }
+    if (entry.label && !summary.labels.includes(entry.label)) {
+      summary.labels.push(entry.label);
+    }
+  }
+  return [...groups.values()]
+    .sort((a, b) => (a.summary.component === undefined ? 1 : 0) - (b.summary.component === undefined ? 1 : 0) || b.last - a.last)
+    .map((group) => ({
+      ...group.summary,
+      errorCodes: ranked(group.codes, Number.MAX_SAFE_INTEGER).map(({ key, count }) => ({ code: key, count })),
+      averageMs: group.timed > 0 ? Math.round(group.total / group.timed) : undefined,
+    }));
+}
+
 /** The summary of a snapshot: what is slow, what is asked for most, what fails. */
 export interface DevtoolsSummary {
   count: number;
@@ -246,6 +366,8 @@ export interface DevtoolsSummary {
   /** Every schema hash seen, in order. */
   schemaHashes: string[];
   averageMs: number | undefined;
+  /** Per component (`meta.component` of the requests): see groupByComponent(). */
+  components: DevtoolsComponentSummary[];
 }
 
 function ranked(counts: Map<string, number>, top: number): { key: string; count: number }[] {
@@ -316,5 +438,6 @@ export function summarize(source: DevtoolsSnapshot | Pick<DevtoolsStore, 'snapsh
     cacheStates,
     schemaHashes,
     averageMs: timed > 0 ? Math.round(total / timed) : undefined,
+    components: groupByComponent(snap),
   };
 }

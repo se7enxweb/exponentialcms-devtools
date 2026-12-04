@@ -2,6 +2,11 @@
 
 ## 1.0.0 (not released yet)
 
+- Added: per-component inspection: the middleware records `meta.component` and `meta.label` of a request
+  (`RequestOptions.meta` of the client, never sent to the server); `groupByComponent()` and `summarize().components`
+  give per component its requests, the union of cache tags, the schema hashes, the last request id and the errors;
+  the overlay has a Components view and a component column in the log.
+
 - Added: `devtoolsMiddleware()`: a client middleware that records each request (operation, document hash, status,
   duration, retries, cache tags, schema hash, request id, cache state, rate limit, GraphQL error codes) without the
   Authorization header and without keeping request bodies (retries are matched by a hash), and variables only on

@@ -44,6 +44,25 @@ the most frequent cache tags, the schema hash and the errors. **Escape** closes 
 defined and nothing is mounted. Framework apps call it once on the client side (in a Vue plugin, a React effect, a
 SvelteKit `onMount` ...); the element is plain DOM and needs no framework.
 
+## Per component: cache tags, schema hash and request id
+
+Give a request the component that asked for it, and the devtools group by it. The label goes in `meta`, which only
+middleware sees; it is never sent to the server.
+
+```ts
+await client.execute(ArticleList, { parentId: 2 }, { meta: { component: 'ArticleList' } });
+// @exponentialcms/react: useQuery(ArticleList, { parentId: 2 }, { devtoolsLabel: 'ArticleList' })
+// @exponentialcms/vue:   useExponentialQuery(ArticleList, { parentId: 2 }, { devtoolsLabel: 'ArticleList' })
+
+for (const c of groupByComponent(devtools.store)) {
+  console.log(c.component ?? '(none)', c.count, c.cacheTags, c.schemaHashes, c.lastRequestId, c.errorCodes);
+}
+```
+
+The overlay's **Components** view shows the same per component: its requests (each a link to its detail in the log),
+the union of their cache tags, the schema hash(es), the last request id and the errors. `summarize()` carries it as
+`components`.
+
 ## Quick start: the command line
 
 ```sh
@@ -63,7 +82,9 @@ Every command takes `--json` for machine-readable output and `--siteaccess <name
 |---|---|
 | `devtoolsMiddleware({ store, captureVariables, redactWords, now })` | the client middleware; `.store` is its store, `.noteResult(result)` adds the error codes of a partial answer |
 | `createDevtoolsStore({ limit, eventLimit, now })` | the ring buffer (default 200 requests, 50 events): `add`, `update`, `get`, `findByRequestId`, `addEvent`, `noteSchemaHash`, `subscribe`, `snapshot`, `clear` |
-| `summarize(storeOrSnapshot, { top })` | counts, the slowest requests, the most frequent tags, error codes, operations with average times, cache states, schema hashes |
+| `summarize(storeOrSnapshot, { top })` | counts, the slowest requests, the most frequent tags, error codes, operations with average times, cache states, schema hashes, `components` |
+| `groupByComponent(storeOrSnapshot)` | per `meta.component`: requests, the union of cache tags, schema hashes, the last request id, labels, errors, average time |
+| `metaOf(context)` | `meta.component` and `meta.label` of a request context, checked and cut to 120 characters |
 | `defineDevtoolsOverlay({ store, enabled, prefix, hotkey, window, rows })` | defines `<exp-devtools>` (or `<prefix-devtools>`); returns the tag name, or undefined when `enabled` is not true; again with the same store a no-op, with another store it throws |
 | `mountDevtoolsOverlay(options)` | defines the element and puts one at the end of the body; returns it, or undefined when disabled |
 | `redactVariables(value, extraWords)` | a copy with secret values replaced by `[redacted]` |

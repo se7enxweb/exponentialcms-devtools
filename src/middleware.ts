@@ -202,6 +202,29 @@ export function operationNameOf(query: string): string | undefined {
   return match?.[2];
 }
 
+/** The longest component name or label kept; longer ones are cut. */
+const META_MAX = 120;
+
+/**
+ * `meta.component` and `meta.label` of a request (`RequestOptions.meta` of `@exponentialcms/client`), when they are
+ * non-empty strings: cut to 120 characters, and "[redacted]" when one looks like a credential. The field is read
+ * structurally, so a client without `meta` simply gives none.
+ *
+ *   metaOf({ meta: { component: 'ArticleList', label: 'news' } })   // { component: 'ArticleList', label: 'news' }
+ */
+export function metaOf(context: object): { component?: string; label?: string } {
+  const meta = (context as { meta?: unknown }).meta;
+  const out: { component?: string; label?: string } = {};
+  for (const name of ['component', 'label'] as const) {
+    const value = field(meta, name);
+    if (typeof value === 'string' && value.trim() !== '') {
+      const text = value.trim();
+      out[name] = isSecretValue(text) ? REDACTED : text.slice(0, META_MAX);
+    }
+  }
+  return out;
+}
+
 function endpointOf(url: string): string {
   const query = url.indexOf('?');
   return query >= 0 ? url.slice(0, query) : url;
@@ -221,6 +244,8 @@ function tagsOf(headers: Headers): string[] {
  * The client middleware that records each request: operation, document hash, status, duration, retries, cache
  * tags, schema hash (a warning when it changes), X-Request-Id, cache state, rate limit and GraphQL error codes.
  * Variables only with `captureVariables: true`, secrets redacted. The Authorization header is never recorded.
+ * `meta.component` and `meta.label` of a request (`client.execute(doc, vars, { meta: { component: 'Menu' } })`)
+ * are kept with it, so the overlay and groupByComponent() can show what each component asked for.
  *
  *   const devtools = devtoolsMiddleware();
  *   const client = createClient({ url, middleware: [devtools] });
@@ -310,6 +335,7 @@ export function devtoolsMiddleware(options: DevtoolsMiddlewareOptions = {}): Dev
         errorKind: undefined,
         errorCodes: [],
         errorMessage: undefined,
+        ...metaOf(context),
       });
       attempts.set(context, { id, started, key, attempt: context.attempt });
     },

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createDevtoolsStore, summarize, type DevtoolsEntryInit } from '../src/index.js';
+import { createDevtoolsStore, groupByComponent, summarize, type DevtoolsEntryInit } from '../src/index.js';
 
 function init(patch: Partial<DevtoolsEntryInit> = {}): DevtoolsEntryInit {
   return {
@@ -143,4 +143,35 @@ test('summarize: slowest, most frequent tags, error codes, operations, cache sta
 test('summarize of an empty store', () => {
   const summary = summarize(createDevtoolsStore());
   assert.deepEqual([summary.count, summary.slowest.length, summary.tags.length, summary.averageMs], [0, 0, 0, undefined]);
+});
+
+test('groupByComponent: per component its requests, the union of tags, schema hashes, last request id, errors', () => {
+  const store = createDevtoolsStore();
+  store.add(init({ component: 'ArticleList', label: 'news', durationMs: 20, cacheTags: ['ez-all', 'c1'], schemaHash: 's1', requestId: 'r1' }));
+  store.add(init({ component: 'Menu', cacheTags: ['ez-all', 'p2'], schemaHash: 's1', requestId: 'r2' }));
+  store.add(init({ component: 'ArticleList', durationMs: 40, cacheTags: ['c1', 'c2'], schemaHash: 's2', requestId: 'r3', retries: 1 }));
+  store.add(init({ component: 'ArticleList', state: 'error', durationMs: 5, errorKind: 'graphql', errorCodes: ['FORBIDDEN'], errorMessage: 'no access' }));
+  store.add(init({ cacheTags: ['x'], requestId: 'r5' }));
+  store.add(init({ component: 'Menu', state: 'pending', durationMs: undefined }));
+  const groups = groupByComponent(store);
+  assert.deepEqual(groups.map((g) => g.component), ['Menu', 'ArticleList', undefined], 'most recent first, unnamed last');
+  const list = groups[1];
+  assert.ok(list);
+  assert.deepEqual(list.entryIds, [1, 3, 4]);
+  assert.equal(list.count, 3);
+  assert.equal(list.errors, 1);
+  assert.equal(list.retries, 1);
+  assert.deepEqual(list.cacheTags, ['ez-all', 'c1', 'c2']);
+  assert.deepEqual(list.schemaHashes, ['s1', 's2']);
+  assert.equal(list.lastRequestId, 'r3', 'the newest answer that had one');
+  assert.deepEqual(list.labels, ['news']);
+  assert.deepEqual(list.errorCodes, [{ code: 'FORBIDDEN', count: 1 }]);
+  assert.equal(list.lastError, 'no access');
+  assert.equal(list.averageMs, Math.round((20 + 40 + 5) / 3));
+  const menu = groups[0];
+  assert.equal(menu?.pending, 1);
+  assert.equal(menu?.averageMs, 10);
+  assert.deepEqual(groups[2]?.cacheTags, ['x']);
+  assert.deepEqual(summarize(store.snapshot()).components, groups, 'summarize carries the same groups');
+  assert.deepEqual(groupByComponent(createDevtoolsStore()), []);
 });

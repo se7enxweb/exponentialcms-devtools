@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { apiKey, createClient, ExponentialGraphQLError } from '@exponentialcms/client';
-import { REDACTED, createDevtoolsStore, devtoolsMiddleware, documentHash, isSecretName, operationNameOf, redactVariables } from '../src/index.js';
+import { apiKey, createClient, ExponentialGraphQLError, type RequestContext } from '@exponentialcms/client';
+import { REDACTED, createDevtoolsStore, devtoolsMiddleware, documentHash, groupByComponent, isSecretName, metaOf, operationNameOf, redactVariables } from '../src/index.js';
 import { fakeFetch } from './helpers.js';
 
 const headers = {
@@ -281,4 +281,44 @@ test('concurrent requests with the same text that are both retried keep one entr
   const entries = devtools.store.snapshot().entries;
   assert.equal(entries.length, 2);
   assert.deepEqual(entries.map((e) => [e.state, e.retries]), [['done', 1], ['done', 1]]);
+});
+
+function context(meta: unknown, query = 'query List { a }'): RequestContext {
+  return {
+    url: 'https://www.example.com/api/graphql',
+    method: 'POST',
+    headers: {},
+    body: JSON.stringify({ query }),
+    attempt: 1,
+    operationName: undefined,
+    meta,
+  } as RequestContext;
+}
+
+test('meta.component and meta.label are recorded with the request', async () => {
+  const devtools = devtoolsMiddleware();
+  const first = context({ component: 'ArticleList', label: 'news', other: 'ignored' });
+  await devtools.onRequest?.(first);
+  await devtools.onResponse?.({ request: first, status: 200, headers: new Headers(headers), durationMs: 4 });
+  const second = context(undefined, 'query Menu { b }');
+  await devtools.onRequest?.(second);
+  const [a, b] = devtools.store.snapshot().entries;
+  assert.equal(a?.component, 'ArticleList');
+  assert.equal(a?.label, 'news');
+  assert.equal(a?.requestId, 'req-1');
+  assert.equal(JSON.stringify(a).includes('ignored'), false, 'only component and label');
+  assert.equal(b && 'component' in b, false, 'a request without meta has no component');
+  const [group] = groupByComponent(devtools.store);
+  assert.equal(group?.component, 'ArticleList');
+  assert.deepEqual(group?.cacheTags, ['ez-all', 'c87', 'ct43', 'p2']);
+  assert.equal(group?.lastRequestId, 'req-1');
+});
+
+test('metaOf keeps non-empty strings only, cuts long ones and hides credentials', () => {
+  assert.deepEqual(metaOf({ meta: { component: ' Menu ', label: '' } }), { component: 'Menu' });
+  assert.deepEqual(metaOf({ meta: { component: 5, label: ['x'] } }), {});
+  assert.deepEqual(metaOf({ meta: 'Menu' }), {});
+  assert.deepEqual(metaOf({}), {});
+  assert.equal(metaOf({ meta: { component: 'x'.repeat(500) } }).component?.length, 120);
+  assert.deepEqual(metaOf({ meta: { label: 'expk_1_secret' } }), { label: REDACTED });
 });
