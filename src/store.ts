@@ -292,7 +292,7 @@ export function summarize(source: DevtoolsSnapshot | Pick<DevtoolsStore, 'snapsh
     }
     operations.set(name, op);
     if (entry.cacheState) {
-      cacheStates[entry.cacheState] = (cacheStates[entry.cacheState] ?? 0) + 1;
+      Object.defineProperty(cacheStates, entry.cacheState, { value: (Object.hasOwn(cacheStates, entry.cacheState) ? cacheStates[entry.cacheState] ?? 0 : 0) + 1, enumerable: true, writable: true, configurable: true });
     }
     if (entry.schemaHash && !schemaHashes.includes(entry.schemaHash)) {
       schemaHashes.push(entry.schemaHash);

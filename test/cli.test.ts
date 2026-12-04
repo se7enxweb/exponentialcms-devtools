@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { signWebhook } from '@exponentialcms/client';
+import { signWebhook, type FetchLike } from '@exponentialcms/client';
 import { EVENTS_DOCUMENT, PING_DOCUMENT, TAGS_DOCUMENT, USAGE, checkUrl, main, type CliIo } from '../src/cli.js';
 import { fakeFetch, headersOf, type FakeAnswer } from './helpers.js';
 
@@ -11,7 +11,7 @@ interface Run {
   calls: ReturnType<typeof fakeFetch>['calls'];
 }
 
-async function run(argv: string[], options: { answers?: FakeAnswer[]; env?: Record<string, string>; files?: Record<string, string>; stdin?: string; now?: number; signal?: AbortSignal } = {}): Promise<Run> {
+async function run(argv: string[], options: { answers?: FakeAnswer[]; env?: Record<string, string>; files?: Record<string, string>; stdin?: string; now?: number; signal?: AbortSignal; tty?: boolean; modes?: Record<string, number>; fetch?: FetchLike } = {}): Promise<Run> {
   const { fetch, calls } = fakeFetch(options.answers ?? []);
   let stdout = '';
   let stderr = '';
@@ -31,9 +31,11 @@ async function run(argv: string[], options: { answers?: FakeAnswer[]; env?: Reco
       }
       return content;
     },
-    fetch,
+    fetch: options.fetch ?? fetch,
     now: () => (clock += 7),
     ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.tty !== undefined ? { stdinIsTTY: options.tty } : {}),
+    ...(options.modes ? { fileMode: async (path: string) => options.modes?.[path] } : {}),
   };
   const code = await main(argv, options.env ?? {}, io);
   return { code, stdout, stderr, calls };
@@ -68,7 +70,7 @@ test('a key, token or secret as an argument is refused before anything is sent',
   for (const flag of ['--key', '--key=expk_1_x', '--api-key', '--token', '--secret', '--password', '-key']) {
     const result = await run(['ping', 'https://www.example.com', flag, 'expk_1_x']);
     assert.equal(result.code, 2, flag);
-    assert.match(result.stderr, /not accepted/, flag);
+    assert.match(result.stderr, /not accepted|holds an API key/, flag);
     assert.equal(result.stderr.includes('expk_1_x'), false, 'the secret is not echoed');
     assert.equal(result.calls.length, 0);
   }
@@ -79,7 +81,11 @@ test('checkUrl: https, or http on localhost only; no credentials in the address'
   assert.equal(checkUrl('http://localhost:8080'), 'http://localhost:8080');
   assert.equal(checkUrl('http://127.0.0.1/api/graphql'), 'http://127.0.0.1/api/graphql');
   assert.equal(checkUrl('http://[::1]:3000'), 'http://[::1]:3000');
-  assert.equal(checkUrl('http://site.localhost'), 'http://site.localhost');
+  assert.throws(() => checkUrl('http://site.localhost'), /not https/, 'only localhost itself');
+  assert.equal(checkUrl('http://127.1'), 'http://127.0.0.1', 'the parser normalizes 127.1');
+  assert.throws(() => checkUrl('http://128.0.0.1'), /not https/);
+  assert.throws(() => checkUrl('http://[::2]'), /not https/);
+  assert.throws(() => checkUrl('http://localhost@evil.example.com'), /not https|user name/);
   assert.throws(() => checkUrl('http://www.example.com'), /not https/);
   assert.throws(() => checkUrl('http://localhost.example.com'), /not https/);
   assert.throws(() => checkUrl('ftp://localhost'), /not https/);
@@ -256,7 +262,7 @@ test('events --json reconnects after the stream ends and stops on the signal', a
   assert.equal(result.stderr, '', 'JSON output keeps stderr quiet');
   controller.abort();
   const stopped = await run(['events', 'https://www.example.com'], { answers: [], signal: controller.signal });
-  assert.equal(stopped.code, 0);
+  assert.equal(stopped.code, 130, 'Ctrl+C exits with 130');
   assert.equal(stopped.calls.length, 0);
   assert.equal((await run(['events', 'https://www.example.com', '--max-events', '0'])).code, 2);
 });
@@ -293,4 +299,105 @@ test('verify-webhook: a captured delivery is checked over its exact bytes', asyn
   const noFile = await run(['verify-webhook', '--secret-file', 'none.txt', '--timestamp', timestamp, '--signature', signature], { stdin: body });
   assert.equal(noFile.code, 1);
   assert.match(noFile.stderr, /ENOENT/);
+});
+
+test('any argument holding an API key is refused without echoing it', async () => {
+  for (const argv of [
+    ['query', 'https://www.example.com', '--query', '{ a(k: "expk_1_secret") }'],
+    ['query', 'https://www.example.com', '--query', '{a}', '--variables', '{"x":"EXPK_9_zz"}'],
+    ['ping', 'https://expk_1_secret.example.com'],
+  ]) {
+    const result = await run(argv);
+    assert.equal(result.code, 2, argv.join(' '));
+    assert.match(result.stderr, /holds an API key/);
+    assert.equal(/expk_\d/i.test(result.stderr + result.stdout), false, 'the key is not echoed');
+    assert.equal(result.calls.length, 0);
+  }
+});
+
+test('extra positional arguments are refused', async () => {
+  for (const argv of [
+    ['ping', 'https://www.example.com', 'extra'],
+    ['query', 'https://www.example.com', 'node', '--query', '{a}'],
+    ['tags', 'https://www.example.com', 'a', 'b'],
+    ['events', 'https://www.example.com', 'x'],
+    ['verify-webhook', 'body.json', '--secret-file', 's'],
+  ]) {
+    const result = await run(argv);
+    assert.equal(result.code, 2, argv.join(' '));
+    assert.match(result.stderr, /takes (no|1|2) argument/);
+    assert.equal(result.calls.length, 0);
+  }
+  assert.match((await run(['__proto__', 'x'])).stderr, /unknown command/);
+  assert.match((await run(['toString'])).stderr, /unknown command/);
+});
+
+test('a key or secret file others can read gives a warning; a private one does not', async () => {
+  const answers = (): FakeAnswer[] => [{ body: { data: { siteaccess: null } } }];
+  const open = await run(['ping', 'https://www.example.com', '--key-file', 'key'], { answers: answers(), files: { key: 'expk_1_s' }, modes: { key: 0o100644 } });
+  assert.equal(open.code, 0);
+  assert.match(open.stderr, /warning: key can be read by other users \(mode 644\); chmod 600 it/);
+  const group = await run(['ping', 'https://www.example.com', '--key-file', 'key'], { answers: answers(), files: { key: 'expk_1_s' }, modes: { key: 0o100640 } });
+  assert.match(group.stderr, /mode 640/);
+  const closed = await run(['ping', 'https://www.example.com', '--key-file', 'key'], { answers: answers(), files: { key: 'expk_1_s' }, modes: { key: 0o100600 } });
+  assert.equal(closed.stderr, '');
+  const windows = await run(['ping', 'https://www.example.com', '--key-file', 'key'], { answers: answers(), files: { key: 'expk_1_s' }, modes: {} });
+  assert.equal(windows.stderr, '', 'no mode (Windows): no warning');
+  const body = '{}';
+  const signature = await signWebhook('s', '1700000000', body);
+  const secret = await run(['verify-webhook', '--secret-file', 'sec', '--timestamp', '1700000000', '--signature', signature], {
+    files: { sec: 's' },
+    modes: { sec: 0o100604 },
+    stdin: body,
+    now: 1_700_000_000_000,
+  });
+  assert.equal(secret.code, 0);
+  assert.match(secret.stderr, /warning: sec can be read by other users/);
+});
+
+test('verify-webhook with nothing piped in (a terminal) is a usage error, before reading anything', async () => {
+  const result = await run(['verify-webhook', '--secret-file', 'sec', '--timestamp', '1', '--signature', 'sha256=00'], { files: { sec: 's' }, tty: true });
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /reads the body from stdin/);
+});
+
+test('Ctrl+C stops ping, query and tags (exit 130): the signal reaches the request', async () => {
+  for (const argv of [
+    ['ping', 'https://www.example.com'],
+    ['query', 'https://www.example.com', '--query', '{ a }'],
+    ['tags', 'https://www.example.com', ''],
+  ]) {
+    const controller = new AbortController();
+    let seen: AbortSignal | null | undefined;
+    const hanging: FetchLike = (_url, init) => {
+      seen = init.signal;
+      return new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        setImmediate(() => controller.abort());
+      });
+    };
+    const result = await run(argv, { fetch: hanging, signal: controller.signal });
+    assert.ok(seen, 'fetch got a signal');
+    assert.equal(result.code, 130, argv[0]);
+    assert.match(result.stderr, /stopped/);
+  }
+});
+
+test('events stopped by Ctrl+C in the middle of the feed exits 130 and says where to resume', async () => {
+  const controller = new AbortController();
+  const encoder = new TextEncoder();
+  const fetch: FetchLike = async (_url, init) => {
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        stream.enqueue(encoder.encode('event: next\nid: 9\ndata: {"data":{"contentEvents":{"id":"9"}}}\n\n'));
+        init.signal?.addEventListener('abort', () => stream.error(new Error('aborted')), { once: true });
+        setTimeout(() => controller.abort(), 5);
+      },
+    });
+    return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  const result = await run(['events', 'https://www.example.com'], { fetch, signal: controller.signal });
+  assert.equal(result.code, 130);
+  assert.match(result.stdout, /^9 {2}/);
+  assert.match(result.stderr, /resume with --last-event-id 9/);
 });

@@ -61,7 +61,7 @@ test('captureVariables records variables with secrets redacted', async () => {
   });
   const entry = devtools.store.snapshot().entries[0];
   assert.deepEqual(entry?.variables, {
-    input: { login: 'ann', password: REDACTED, apiKey: REDACTED, accessToken: REDACTED, clientSecret: REDACTED, pin: REDACTED, keywords: ['a'] },
+    input: { login: 'ann', password: REDACTED, apiKey: REDACTED, accessToken: REDACTED, clientSecret: REDACTED, pin: REDACTED, keywords: REDACTED },
     note: REDACTED,
   });
 });
@@ -183,14 +183,24 @@ test('a shared store collects several clients; multipart requests are recorded f
 });
 
 test('isSecretName and redactVariables', () => {
-  for (const name of ['token', 'apiKey', 'api_key', 'apikey', 'X-Api-Key', 'accessToken', 'PASSWORD', 'clientSecret', 'authorization', 'sessionCookie', 'privateKey']) {
+  const secret = [
+    'token', 'apiKey', 'api_key', 'apikey', 'X-Api-Key', 'accessToken', 'PASSWORD', 'clientSecret', 'authorization', 'sessionCookie',
+    'privateKey', 'auth', 'AuthHeader', 'sid', 'SESSIONID', 'session', 'jwt', 'idJwt', 'pass', 'passphrase', 'pwd', 'otp', 'otpCode',
+    'pin', 'PIN', 'signature', 'refresh', 'refreshToken', 'credentials', 'keywords',
+  ];
+  for (const name of secret) {
     assert.equal(isSecretName(name), true, name);
   }
-  for (const name of ['keywords', 'id', 'name', 'tokens_count_label']) {
+  for (const name of ['id', 'name', 'limit', 'offset', 'language', 'urlAlias', 'parentId', 'classes', 'sortField']) {
     assert.equal(isSecretName(name), false, name);
   }
-  assert.equal(isSecretName('pin', ['PIN']), true);
-  assert.deepEqual(redactVariables([{ auth: 'Bearer abc' }, 'expk_1_x', 3, null]), [{ auth: REDACTED }, REDACTED, 3, null]);
+  assert.equal(isSecretName('iban', ['IBAN']), true, 'extra words, any case');
+  assert.equal(isSecretName('iban', ['']), false, 'an empty extra word matches nothing');
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln';
+  assert.deepEqual(
+    redactVariables([{ note: 'Bearer abc' }, 'expk_1_x', 'EXPK_2_y', { text: jwt }, 'eyJ not a token', 3, null]),
+    [{ note: REDACTED }, REDACTED, REDACTED, { text: REDACTED }, 'eyJ not a token', 3, null],
+  );
   let deep: unknown = 'leaf';
   for (let i = 0; i < 30; i++) {
     deep = { next: deep };
@@ -214,4 +224,61 @@ test('without an operationName option, the name comes from the document', async 
   const client = createClient({ url: 'https://www.example.com', fetch, middleware: [devtools] });
   await client.request('query Menu { node(id: 2) { name } }');
   assert.equal(devtools.store.snapshot().entries[0]?.operationName, 'Menu');
+});
+
+test('a "__proto__" or "constructor" key never changes a prototype', () => {
+  const parsed = JSON.parse('{"__proto__": {"polluted": true, "password": "x"}, "constructor": {"prototype": {"bad": 1}}, "a": 1}') as unknown;
+  const copy = redactVariables(parsed) as Record<string, unknown>;
+  assert.equal(Object.getPrototypeOf(copy), Object.prototype);
+  assert.equal((copy as { polluted?: unknown }).polluted, undefined, 'not inherited through a changed prototype');
+  assert.deepEqual(Object.keys(copy), ['__proto__', 'constructor', 'a']);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(copy, '__proto__')?.value, { polluted: true, password: REDACTED });
+  assert.equal(({} as { polluted?: unknown }).polluted, undefined, 'Object.prototype untouched');
+});
+
+test('a "__proto__" variable sent by a client is recorded as data only', async () => {
+  const devtools = devtoolsMiddleware({ captureVariables: true });
+  const { fetch } = fakeFetch([{ body: { data: {} } }]);
+  const client = createClient({ url: 'https://www.example.com', fetch, middleware: [devtools] });
+  const variables = JSON.parse('{"__proto__": {"x": 1}}') as Record<string, unknown>;
+  await client.execute('query ($x: Int) { a }', variables);
+  const recorded = devtools.store.snapshot().entries[0]?.variables as Record<string, unknown>;
+  assert.equal(Object.getPrototypeOf(recorded), Object.prototype);
+  assert.ok(Object.hasOwn(recorded, '__proto__'));
+});
+
+test('the request body is never kept: only its hash links retries', async () => {
+  const devtools = devtoolsMiddleware();
+  const { fetch } = fakeFetch([{ status: 503, body: '' }, { body: { data: {} } }]);
+  const client = createClient({ url: 'https://www.example.com', fetch, middleware: [devtools], retry: fastRetry });
+  await client.request('query ($p: String) { login(password: $p) { ok } }', { p: 'hunter2-secret' });
+  const snap = devtools.store.snapshot();
+  assert.equal(snap.entries.length, 1);
+  assert.equal(snap.entries[0]?.retries, 1);
+  assert.equal(JSON.stringify(snap).includes('hunter2-secret'), false);
+});
+
+test('retries are credited to the request that failed, not to a later one with the same text', async () => {
+  const devtools = devtoolsMiddleware();
+  // request A fails for good (one attempt), then request B with the same text fails once and is retried
+  const { fetch } = fakeFetch([{ status: 503, body: '' }, { status: 503, body: '' }, { body: { data: {} } }]);
+  const noRetry = createClient({ url: 'https://www.example.com', fetch, middleware: [devtools], retry: false });
+  const withRetry = noRetry.with({ retry: fastRetry });
+  await assert.rejects(noRetry.request('{ same }'));
+  await withRetry.request('{ same }');
+  const [a, b] = devtools.store.snapshot().entries;
+  assert.equal(a?.retries, 0);
+  assert.equal(a?.state, 'error');
+  assert.equal(b?.retries, 1, 'the retry belongs to B');
+  assert.equal(b?.state, 'done');
+});
+
+test('concurrent requests with the same text that are both retried keep one entry each', async () => {
+  const devtools = devtoolsMiddleware();
+  const { fetch } = fakeFetch([{ status: 503, body: '' }, { status: 503, body: '' }, { body: { data: {} } }, { body: { data: {} } }]);
+  const client = createClient({ url: 'https://www.example.com', fetch, middleware: [devtools], retry: fastRetry });
+  await Promise.all([client.request('{ twin }'), client.request('{ twin }')]);
+  const entries = devtools.store.snapshot().entries;
+  assert.equal(entries.length, 2);
+  assert.deepEqual(entries.map((e) => [e.state, e.retries]), [['done', 1], ['done', 1]]);
 });

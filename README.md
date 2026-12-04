@@ -62,15 +62,16 @@ Every command takes `--json` for machine-readable output and `--siteaccess <name
 | `devtoolsMiddleware({ store, captureVariables, redactWords, now })` | the client middleware; `.store` is its store, `.noteResult(result)` adds the error codes of a partial answer |
 | `createDevtoolsStore({ limit, eventLimit, now })` | the ring buffer (default 200 requests, 50 events): `add`, `update`, `get`, `findByRequestId`, `addEvent`, `noteSchemaHash`, `subscribe`, `snapshot`, `clear` |
 | `summarize(storeOrSnapshot, { top })` | counts, the slowest requests, the most frequent tags, error codes, operations with average times, cache states, schema hashes |
-| `defineDevtoolsOverlay({ store, enabled, prefix, hotkey, window, rows })` | defines `<exp-devtools>` (or `<prefix-devtools>`); returns the tag name, or undefined when `enabled` is not true |
+| `defineDevtoolsOverlay({ store, enabled, prefix, hotkey, window, rows })` | defines `<exp-devtools>` (or `<prefix-devtools>`); returns the tag name, or undefined when `enabled` is not true; again with the same store a no-op, with another store it throws |
 | `mountDevtoolsOverlay(options)` | defines the element and puts one at the end of the body; returns it, or undefined when disabled |
 | `redactVariables(value, extraWords)` | a copy with secret values replaced by `[redacted]` |
-| `isSecretName(name, extraWords)` | whether a variable name marks a secret (token, password, secret, key ...) |
+| `isSecretName(name, extraWords)` | whether a variable name contains a secret word (token, password, key, session, refresh ...) |
+| `isSecretValue(value)` | whether a string looks like an API key, a bearer header or a JWT |
 | `documentHash(text)` | the first 16 hex digits of the SHA-256 of a document |
 | `operationNameOf(document)` | the name of the first operation of a document |
 | `parseHotkey(text)` | reads `Alt+Shift+E` into modifiers and a key |
 | `main(argv, env, io)` from `@exponentialcms/devtools/cli` | the command line as a function (exit code), for scripts and tests |
-| `checkUrl(url)` from `@exponentialcms/devtools/cli` | https, or http on localhost only, no credentials in the address |
+| `checkUrl(url)` from `@exponentialcms/devtools/cli` | https, or http on exactly localhost, 127.0.0.0/8 or [::1], no credentials in the address |
 
 ## Commands
 
@@ -82,7 +83,8 @@ Every command takes `--json` for machine-readable output and `--siteaccess <name
 | `events <url>` | the event feed of `/api/graphql/subscribe`, one line per event, resumed with Last-Event-ID; `--last-event-id`, `--max-events`, `--query`/`--file` for another subscription |
 | `verify-webhook --secret-file <f> --timestamp <t> --signature <s> < body` | whether a captured delivery is signed with the secret; `--tolerance <seconds>` for an older capture |
 
-Exit codes: 0 done, 1 the site said no (errors, no node, a bad signature), 2 a usage error.
+Exit codes: 0 done, 1 the site said no (errors, no node, a bad signature), 2 a usage error (also extra arguments),
+130 stopped with Ctrl+C (which aborts the running request or the event feed).
 
 ## Security
 
@@ -91,20 +93,26 @@ Exit codes: 0 done, 1 the site said no (errors, no node, a bad signature), 2 a u
   `import.meta.env.DEV`), so a production bundle never mounts it. Tree shaking drops the overlay when it is not
   imported.
 - **Closed by default**, and a closed panel holds no server data in the DOM. Every value is written with
-  `textContent`; no HTML from the server is ever inserted.
-- **No secrets recorded.** The middleware never reads the `Authorization` header. Variables are not recorded unless
-  `captureVariables: true`, and then every value under a name like token, password, secret, key, authorization,
-  cookie or credential, and every string that looks like an API key (`expk_...`) or a bearer token, becomes
-  `[redacted]`. Add your own words with `redactWords`.
-- **The command line keeps keys out of argv.** `--key`, `--token`, `--secret` and the like are refused: arguments end
-  up in the shell history and the process list. Use `--key-file` or `EXPONENTIAL_API_KEY` (and `--secret-file` for a
-  webhook secret). Keys are never printed.
-- **https only**, except `localhost`, `*.localhost`, `127.0.0.1` and `::1`; an address with a user name or password is
+  `textContent`; no HTML from the server is ever inserted. The panel's CSS lives in its shadow root (or, without
+  shadow DOM, every selector starts with the element's name), so it never styles the host page. Defining the element
+  a second time with another store throws instead of showing the wrong requests.
+- **No secrets recorded.** The middleware never reads the `Authorization` header, and never keeps a request body:
+  retries are matched by a hash of it. Variables are not recorded unless `captureVariables: true`. Then a value is
+  replaced by `[redacted]` when its name contains, in any case, one of: token, password, passwd, pass, pwd, secret,
+  key, auth, authorization, cookie, credential, session, sessionid, sid, jwt, otp, pin, signature, refresh (so
+  `refreshToken`, `X-Api-Key` and `SessionID` are covered, and `keywords` is hidden too, on purpose), or when the
+  value looks like an API key (`expk_...`), a bearer header (`Bearer ...`) or a JWT (`eyJ...`). Add your own words
+  with `redactWords`. Keys such as `__proto__` are copied as plain data and never change a prototype.
+- **The command line keeps keys out of argv.** `--key`, `--token`, `--secret` and the like are refused, and so is any
+  argument that contains `expk_` (without repeating it): arguments end up in the shell history and the process list.
+  Use `--key-file` or `EXPONENTIAL_API_KEY` (and `--secret-file` for a webhook secret); a key or secret file that its
+  group or others can read gives a warning (not on Windows). Keys are never printed.
+- **https only**, except exactly `localhost`, `127.0.0.0/8` and `[::1]`; an address with a user name or password is
   refused.
 - **Values as variables.** `tags` sends the url alias as a GraphQL variable, and `query` takes `--variables`; nothing
   is pasted into a document.
-- **Webhook bodies as bytes.** `verify-webhook` checks the exact bytes on stdin; save the body as it arrived, not
-  parsed and written again.
+- **Webhook bodies as bytes.** `verify-webhook` checks the exact bytes on stdin (and refuses to wait on a terminal);
+  save the body as it arrived, not parsed and written again.
 
 More in [docs/guide.md](docs/guide.md).
 

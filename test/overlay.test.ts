@@ -191,3 +191,53 @@ test('parseHotkey', () => {
   assert.throws(() => parseHotkey('Hyper+E'), /unknown modifier/);
   assert.throws(() => parseHotkey('Alt+Enter'), TypeError);
 });
+
+test('defining again with the same store is a no-op; with another store, or over a foreign element, it throws', () => {
+  const { window } = dom();
+  const store = createDevtoolsStore();
+  assert.equal(defineDevtoolsOverlay({ store, enabled: true, window }), 'exp-devtools');
+  assert.equal(defineDevtoolsOverlay({ store, enabled: true, window }), 'exp-devtools');
+  assert.throws(() => defineDevtoolsOverlay({ store: createDevtoolsStore(), enabled: true, window }), /for another store/);
+  assert.throws(() => mountDevtoolsOverlay({ store: createDevtoolsStore(), enabled: true, window }), /for another store/);
+  window.customElements.define('other-devtools', class extends window.HTMLElement {});
+  assert.throws(() => defineDevtoolsOverlay({ store, enabled: true, window, prefix: 'other' }), /by other code/);
+});
+
+test('the overlay CSS lives in its shadow root: the host page gets no style element', () => {
+  const { window, document } = dom();
+  const element = mountDevtoolsOverlay({ store: createDevtoolsStore(), enabled: true, window }) as DevtoolsOverlayElement;
+  assert.ok(element.shadowRoot, 'a shadow root');
+  assert.equal(document.querySelectorAll('style').length, 0, 'nothing in the light DOM');
+  assert.match(element.shadowRoot?.querySelector('style')?.textContent ?? '', /:host \{ all: initial; \}/);
+});
+
+test('without shadow DOM every selector is scoped to the element', () => {
+  const { window, document } = dom();
+  const proto = window.HTMLElement.prototype as unknown as { attachShadow?: unknown };
+  const own = Object.getOwnPropertyDescriptor(proto, 'attachShadow');
+  Object.defineProperty(proto, 'attachShadow', { value: undefined, configurable: true, writable: true });
+  try {
+    const element = mountDevtoolsOverlay({ store: createDevtoolsStore(), enabled: true, window, prefix: 'scoped' }) as DevtoolsOverlayElement;
+    assert.equal(element.shadowRoot ?? null, null);
+    const css = element.querySelector('style')?.textContent ?? '';
+    assert.ok(css.length > 0);
+    const selectors = css
+      .replace(/@media[^{]*\{/g, '')
+      .split('}')
+      .map((block) => block.split('{')[0]?.trim() ?? '')
+      .filter((s) => s !== '');
+    assert.ok(selectors.length > 10);
+    for (const list of selectors) {
+      for (const selector of list.split(',')) {
+        assert.match(selector.trim(), /^scoped-devtools(\s|$)/, selector);
+      }
+    }
+    assert.equal(document.body.querySelector('scoped-devtools .panel') !== null, true);
+  } finally {
+    if (own) {
+      Object.defineProperty(proto, 'attachShadow', own);
+    } else {
+      delete proto.attachShadow;
+    }
+  }
+});

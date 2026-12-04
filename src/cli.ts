@@ -29,7 +29,14 @@ export interface CliIo {
   readStdin(): Promise<Uint8Array>;
   readFile(path: string): Promise<string>;
   fetch?: FetchLike;
-  /** Stops a running `events` (Ctrl+C). */
+  /** Whether stdin is a terminal (nothing piped in): verify-webhook then refuses to wait for a body. */
+  stdinIsTTY?: boolean;
+  /**
+   * The permission bits of a file (stat mode), to warn about a key or secret file others can read; undefined where
+   * they mean nothing (Windows).
+   */
+  fileMode?(path: string): Promise<number | undefined>;
+  /** Ctrl+C: aborts a running request or the event feed (exit code 130). */
   signal?: AbortSignal;
   /** Now in milliseconds (timing, webhook timestamps). */
   now?(): number;
@@ -58,7 +65,8 @@ Options:
   --json                         JSON output
   --help
 
-A key is never an argument: use --key-file or EXPONENTIAL_API_KEY. Addresses must be https, except localhost.`;
+A key is never an argument: use --key-file or EXPONENTIAL_API_KEY. Addresses must be https, except localhost,
+127.0.0.0/8 and [::1]. Exit codes: 0 done, 1 the site said no, 2 a usage error, 130 stopped with Ctrl+C.`;
 
 /** The subscription `events` runs unless --query or --file gives another. */
 export const EVENTS_DOCUMENT = `subscription ExponentialDevtoolsEvents {
@@ -72,6 +80,21 @@ export const TAGS_DOCUMENT = `query ExponentialDevtoolsTags($urlAlias: String, $
 }`;
 
 class UsageError extends Error {}
+
+/** The exit code of a command stopped with Ctrl+C (128 + SIGINT), as shells expect. */
+export const EXIT_INTERRUPTED = 130;
+
+/** How many arguments each command takes after its name. */
+const POSITIONALS: Record<string, number> = { ping: 1, query: 1, tags: 2, events: 1, 'verify-webhook': 0 };
+
+/** Reads a key or secret file (trimmed) and warns when its group or others may read it. */
+async function readSecretFile(io: CliIo, path: string): Promise<string> {
+  const mode = io.fileMode ? await io.fileMode(path).catch(() => undefined) : undefined;
+  if (mode !== undefined && (mode & 0o077) !== 0) {
+    io.stderr(`exponential-devtools: warning: ${path} can be read by other users (mode ${(mode & 0o777).toString(8)}); chmod 600 it\n`);
+  }
+  return (await io.readFile(path)).trim();
+}
 
 const SECRET_FLAGS = /^--?(key|api-key|apikey|token|secret|password|bearer)(=|$)/i;
 
@@ -94,10 +117,11 @@ export function checkUrl(text: string | undefined): string {
   if (url.username || url.password) {
     throw new UsageError('an address must not carry a user name or password');
   }
-  const host = url.hostname.replace(/^\[|\]$/g, '');
-  const local = host === 'localhost' || host.endsWith('.localhost') || host === '::1' || /^127\.\d+\.\d+\.\d+$/.test(host);
+  // the URL parser has normalized the host already (127.1 becomes 127.0.0.1, [::0:1] becomes [::1])
+  const host = url.hostname;
+  const local = host === 'localhost' || host === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
-    throw new UsageError(`${url.protocol}//${url.host} is not https: only localhost may use http`);
+    throw new UsageError(`${url.protocol}//${url.host} is not https: only localhost, 127.0.0.0/8 and [::1] may use http`);
   }
   return url.toString().replace(/\/+$/, '');
 }
@@ -122,6 +146,10 @@ function rateText(rate: ClientResult<unknown>['rateLimit']): string {
 export async function main(argv: string[], env: Record<string, string | undefined>, io: CliIo): Promise<number> {
   const now = io.now ?? Date.now;
   try {
+    if (argv.some((a) => /expk_/i.test(a))) {
+      // never echo the value: it is a key, and this message may end up in a log
+      throw new UsageError('an argument holds an API key (expk_...): keys on the command line end up in the shell history and the process list; use --key-file or EXPONENTIAL_API_KEY');
+    }
     const secretFlag = argv.find((a) => SECRET_FLAGS.test(a));
     if (secretFlag) {
       throw new UsageError(
@@ -156,6 +184,13 @@ export async function main(argv: string[], env: Record<string, string | undefine
       io.stdout(`${USAGE}\n`);
       return values.help ? 0 : 2;
     }
+    const expected = Object.hasOwn(POSITIONALS, command) ? POSITIONALS[command] : undefined;
+    if (expected === undefined) {
+      throw new UsageError(`unknown command: ${command}`);
+    }
+    if (rest.length > expected) {
+      throw new UsageError(`${command} takes ${expected === 0 ? 'no' : expected} argument${expected === 1 ? '' : 's'}; ${rest.length} given (quote a value with spaces)`);
+    }
     const asJson = values.json === true;
     const out = (human: string, machine: unknown): void => io.stdout(`${asJson ? JSON.stringify(machine) : human}\n`);
 
@@ -163,7 +198,10 @@ export async function main(argv: string[], env: Record<string, string | undefine
       if (!values['secret-file']) {
         throw new UsageError('verify-webhook needs --secret-file');
       }
-      const secret = (await io.readFile(values['secret-file'])).trim();
+      if (io.stdinIsTTY) {
+        throw new UsageError('verify-webhook reads the body from stdin: redirect or pipe the captured body (< delivery.json)');
+      }
+      const secret = await readSecretFile(io, values['secret-file']);
       const body = await io.readStdin();
       const tolerance = values.tolerance === undefined ? 300 : Number(values.tolerance);
       if (!Number.isFinite(tolerance) || tolerance < 0) {
@@ -189,7 +227,7 @@ export async function main(argv: string[], env: Record<string, string | undefine
       throw new UsageError('--timeout takes milliseconds');
     }
     let auth: AuthStrategy | undefined;
-    const keyText = values['key-file'] ? (await io.readFile(values['key-file'])).trim() : env['EXPONENTIAL_API_KEY']?.trim();
+    const keyText = values['key-file'] ? await readSecretFile(io, values['key-file']) : env['EXPONENTIAL_API_KEY']?.trim();
     if (keyText) {
       try {
         auth = apiKey(keyText);
@@ -204,10 +242,12 @@ export async function main(argv: string[], env: Record<string, string | undefine
       ...(io.fetch ? { fetch: io.fetch } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     });
+    // Ctrl+C aborts a running request too, not only the event feed
+    const requestOptions = io.signal ? { signal: io.signal } : {};
 
     if (command === 'ping') {
       const started = now();
-      const result = await client.execute<{ siteaccess: { name: string; languages: string[]; schemaHash: string } | null }>(PING_DOCUMENT);
+      const result = await client.execute<{ siteaccess: { name: string; languages: string[]; schemaHash: string } | null }>(PING_DOCUMENT, undefined, requestOptions);
       const ms = now() - started;
       const site = result.data.siteaccess;
       const schemaHash = result.schemaHash ?? site?.schemaHash;
@@ -261,6 +301,7 @@ export async function main(argv: string[], env: Record<string, string | undefine
       }
       const started = now();
       const result = await client.execute(document, variables, {
+        ...requestOptions,
         allowPartial: true,
         ...(values['operation-name'] ? { operationName: values['operation-name'] } : {}),
       });
@@ -303,7 +344,7 @@ export async function main(argv: string[], env: Record<string, string | undefine
       const result = await client.execute<{ node: { id: number; name: string; url: string | null } | null }>(TAGS_DOCUMENT, {
         urlAlias: alias,
         ...(values.language ? { language: values.language } : {}),
-      });
+      }, requestOptions);
       const node = result.data.node;
       if (!node) {
         out(`no node at "${alias}"`, { node: null, cacheTags: result.cacheTags });
@@ -349,7 +390,7 @@ export async function main(argv: string[], env: Record<string, string | undefine
           io.stderr(`resume with --last-event-id ${lastId}\n`);
         }
       }
-      return 0;
+      return io.signal?.aborted ? EXIT_INTERRUPTED : 0;
     }
 
     throw new UsageError(`unknown command: ${command}`);
@@ -357,6 +398,10 @@ export async function main(argv: string[], env: Record<string, string | undefine
     if (error instanceof UsageError || (error instanceof TypeError && 'code' in error && String((error as { code: unknown }).code).startsWith('ERR_PARSE_ARGS'))) {
       io.stderr(`exponential-devtools: ${error.message}\nRun exponential-devtools --help for the commands.\n`);
       return 2;
+    }
+    if (error instanceof ExponentialError && error.kind === 'aborted') {
+      io.stderr('exponential-devtools: stopped\n');
+      return EXIT_INTERRUPTED;
     }
     if (error instanceof ExponentialError) {
       const codes = (error as { codes?: unknown }).codes;

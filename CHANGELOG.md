@@ -4,14 +4,19 @@
 
 - Added: `devtoolsMiddleware()`: a client middleware that records each request (operation, document hash, status,
   duration, retries, cache tags, schema hash, request id, cache state, rate limit, GraphQL error codes) without the
-  Authorization header, and variables only on request with secrets redacted.
+  Authorization header and without keeping request bodies (retries are matched by a hash), and variables only on
+  request, with secrets redacted by name (token, password, key, session, refresh, otp, pin ... in any case, also inside
+  longer names) and by value (API keys, bearer headers, JWTs); `__proto__` keys stay plain data.
 - Added: `createDevtoolsStore()`: a bounded ring buffer with subscribe, snapshot and clear, and a warning event when
   the schema hash changes; `summarize()` for the slowest requests, the most frequent tags and the errors.
 - Added: `<exp-devtools>` (`defineDevtoolsOverlay()`, `mountDevtoolsOverlay()`): a framework-free overlay for
-  development, closed by default, opened with a button or Alt+Shift+E, rendering only with textContent, and refusing
-  to mount unless `enabled` is true.
+  development, closed by default, opened with a button or Alt+Shift+E, rendering only with textContent, its CSS kept
+  in a shadow root (or scoped to the element), refusing to mount unless `enabled` is true, and refusing a second
+  definition for another store.
 - Added: The `exponential-devtools` command line: `ping`, `query`, `tags`, `events` (with Last-Event-ID resume) and
-  `verify-webhook`; keys only from `--key-file` or `EXPONENTIAL_API_KEY`, https except localhost, `--json` output.
+  `verify-webhook`; keys only from `--key-file` or `EXPONENTIAL_API_KEY` (any argument containing `expk_` is refused,
+  open key files are warned about), https except exactly localhost, 127.0.0.0/8 and [::1], extra arguments refused,
+  Ctrl+C aborting requests with exit code 130, `--json` output.
 - Added: `main(argv, env, io)` and `checkUrl()` from `@exponentialcms/devtools/cli`.
 - Added: A contract test of the command line and the middleware against a real site (`npm run test:contract` with
   `EXPONENTIAL_CONTRACT_URL`).

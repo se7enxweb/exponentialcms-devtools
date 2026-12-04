@@ -76,13 +76,16 @@ devtools?.noteResult(result);
 Variables stay out of the store by default. Turn them on when you need them:
 
 ```ts
-devtoolsMiddleware({ captureVariables: true, redactWords: ['pin', 'iban'] });
+devtoolsMiddleware({ captureVariables: true, redactWords: ['iban', 'ssn'] });
 ```
 
-A value is replaced by `[redacted]` when a word of its name is a secret word (token, password, passwd, secret, key,
-authorization, cookie, credential, credentials, and your `redactWords`), when the name ends in one (`apikey`), or
-when the value looks like an API key (`expk_...`) or a bearer token. Files are recorded as `null` (as the client sends
-them in a multipart request) or `[file]`.
+A value is replaced by `[redacted]` when its name contains, in any case, a secret word: token, password, passwd,
+pass, pwd, secret, key, auth, authorization, cookie, credential, session, sessionid, sid, jwt, otp, pin, signature,
+refresh, and your `redactWords` (so `refreshToken`, `X-Api-Key` and `SessionID` are covered; `keywords` and
+`shipping` are hidden too, on purpose). A value is also replaced when it looks like an API key (`expk_...`), a bearer
+header (`Bearer ...`) or a JWT (`eyJ...`), whatever its name. Keys such as `__proto__` are copied as plain data and
+never change a prototype. Files are recorded as `null` (as the client sends them in a multipart request) or
+`[file]`. The request body itself is never kept: a retry is matched to its request by a hash of the body.
 
 ## Reading the store in code
 
@@ -124,8 +127,10 @@ document.body.append(document.createElement('my-app-devtools'));
 - The panel lists the newest requests first (`rows`, default 50). Click a row (or Enter on it) for its detail: end
   point, document hash, request id, schema, rate limit, error message, cache tags and captured variables.
 - Below: the events (schema changes), the most frequent tags and the error codes. Clear empties the store.
-- The element renders into an open shadow root, so the page's styles do not reach it, and follows the system's light
-  or dark scheme.
+- The element renders into an open shadow root, so its CSS never reaches the page and the page's styles do not reach
+  it; without shadow DOM every selector starts with the element's name. It follows the light or dark scheme.
+- Defining the element again with the same store does nothing; with another store it throws (use another `prefix`
+  for a second store).
 
 ### Development only
 
@@ -219,7 +224,12 @@ and re-serialized JSON, a newline added or removed by an editor).
 ### Keys and addresses
 
 A key is read from `--key-file <file>` or `EXPONENTIAL_API_KEY`; `--key`, `--api-key`, `--token`, `--secret`,
-`--password` and `--bearer` are refused. Addresses must be https, except localhost. A key is never printed.
+`--password` and `--bearer` are refused, and so is any argument containing `expk_` (the message does not repeat it).
+A key or secret file that its group or others can read gives a warning: `chmod 600` it (no check on Windows).
+Addresses must be https, except exactly `localhost`, `127.0.0.0/8` and `[::1]`. A key is never printed.
+
+Extra arguments are a usage error (exit 2): quote a value with spaces. Ctrl+C aborts the running request or the
+event feed and exits with 130.
 
 ### In scripts and tests
 
@@ -234,6 +244,7 @@ const code = await main(['ping', 'https://www.example.com', '--json'], process.e
   stderr: (t) => process.stderr.write(t),
   readStdin: async () => new Uint8Array(),
   readFile: (path) => fs.promises.readFile(path, 'utf8'),
+  // optional: stdinIsTTY, fileMode(path) for the permission warning, signal for Ctrl+C
 });
 ```
 

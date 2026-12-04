@@ -84,37 +84,47 @@ function matches(hotkey: Hotkey, event: KeyboardEvent): boolean {
   return code === `key${hotkey.key}` || code === `digit${hotkey.key}` || code === hotkey.key || (event.key ?? '').toLowerCase() === hotkey.key;
 }
 
-const STYLE = `
-:host { all: initial; }
-.panel, .toggle { font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--fg); }
-.root { --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --accent: #0b5cad; --bad: #b3261e; --warn: #8a5a00;
+/**
+ * The overlay's CSS. In a shadow root (`scope` empty) it cannot reach the page; without one (`scope` is the tag
+ * name) every selector starts with the tag name, so it styles only the inside of the element, never the host page.
+ */
+export function overlayStyle(scope: string): string {
+  const s = scope === '' ? '' : `${scope} `;
+  return `
+${scope === '' ? ':host' : scope} { all: initial; }
+${s}.panel, ${s}.toggle { font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--fg); }
+${s}.root { --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --accent: #0b5cad; --bad: #b3261e; --warn: #8a5a00;
   position: fixed; right: 12px; bottom: 12px; z-index: 2147483000; }
 @media (prefers-color-scheme: dark) {
-  .root { --bg: #151b23; --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --accent: #6cb6ff; --bad: #ff8182; --warn: #e3b341; }
+  ${s}.root { --bg: #151b23; --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --accent: #6cb6ff; --bad: #ff8182; --warn: #e3b341; }
 }
-.toggle { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; cursor: pointer; }
-.toggle[data-errors="true"] { border-color: var(--bad); }
-.toggle:focus-visible, .panel button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.panel { position: absolute; right: 0; bottom: 32px; width: min(720px, calc(100vw - 24px)); max-height: min(70vh, 560px);
+${s}.toggle { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; cursor: pointer; }
+${s}.toggle[data-errors="true"] { border-color: var(--bad); }
+${s}.toggle:focus-visible, ${s}.panel button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+${s}.panel { position: absolute; right: 0; bottom: 32px; width: min(720px, calc(100vw - 24px)); max-height: min(70vh, 560px);
   overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; box-sizing: border-box; }
-.panel[hidden] { display: none; }
-.bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
-.bar .grow { flex: 1; }
-.muted { color: var(--muted); }
-h2 { font-size: 12px; margin: 8px 0 4px; }
-table { border-collapse: collapse; width: 100%; }
-th, td { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-td.op { white-space: normal; word-break: break-all; }
-tr.error td { color: var(--bad); }
-tr[aria-selected="true"] td { background: color-mix(in srgb, var(--accent) 14%, transparent); }
-tbody tr { cursor: pointer; }
-ul { margin: 0; padding-left: 16px; }
-li.warning { color: var(--warn); }
-.tags { display: flex; flex-wrap: wrap; gap: 4px; padding: 0; list-style: none; }
-.tags li { border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
-pre { white-space: pre-wrap; word-break: break-all; margin: 4px 0; }
-button { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 4px; cursor: pointer; padding: 1px 6px; }
+${s}.panel[hidden] { display: none; }
+${s}.bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+${s}.bar .grow { flex: 1; }
+${s}.muted { color: var(--muted); }
+${s}.panel h2 { font-size: 12px; margin: 8px 0 4px; }
+${s}.panel table { border-collapse: collapse; width: 100%; }
+${s}.panel th, ${s}.panel td { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+${s}.panel td.op { white-space: normal; word-break: break-all; }
+${s}.panel tr.error td { color: var(--bad); }
+${s}.panel tr[aria-selected="true"] td { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+${s}.panel tbody tr { cursor: pointer; }
+${s}.panel ul { margin: 0; padding-left: 16px; }
+${s}.panel li.warning { color: var(--warn); }
+${s}.panel .tags { display: flex; flex-wrap: wrap; gap: 4px; padding: 0; list-style: none; }
+${s}.panel .tags li { border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+${s}.panel pre { white-space: pre-wrap; word-break: break-all; margin: 4px 0; }
+${s}.panel button { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 4px; cursor: pointer; padding: 1px 6px; }
 `;
+}
+
+/** The store each element name was defined for, per registry: defining again must use the same store. */
+const definedStores = new WeakMap<CustomElementRegistry, Map<string, DevtoolsStore>>();
 
 function shortHash(hash: string | undefined): string {
   return hash ? hash.slice(0, 12) : '-';
@@ -160,8 +170,13 @@ export function defineDevtoolsOverlay(options: DevtoolsOverlayOptions): string |
   if (!win.customElements || !win.HTMLElement) {
     throw new TypeError('No custom elements here: run the overlay in a browser, or pass options.window');
   }
+  const stores = definedStores.get(win.customElements) ?? new Map<string, DevtoolsStore>();
   if (win.customElements.get(name)) {
-    return name;
+    // the same call again is harmless; another store (or an element of someone else) under this name is a mistake
+    if (stores.get(name) === options.store) {
+      return name;
+    }
+    throw new TypeError(`<${name}> is already defined ${stores.has(name) ? 'for another store' : 'by other code'}: use another prefix`);
   }
   const windowRef = win as OverlayWindowLike;
   const store = options.store;
@@ -226,7 +241,7 @@ export function defineDevtoolsOverlay(options: DevtoolsOverlayOptions): string |
     private build(): void {
       const doc = this.ownerDocument;
       const root: ShadowRoot | HTMLElement = typeof this.attachShadow === 'function' ? this.attachShadow({ mode: 'open' }) : this;
-      const style = el(doc, 'style', STYLE);
+      const style = el(doc, 'style', overlayStyle(root === this ? name : ''));
       const wrap = el(doc, 'div', undefined, 'root');
       const button = el(doc, 'button', 'Exp', 'toggle');
       button.setAttribute('type', 'button');
@@ -407,6 +422,8 @@ export function defineDevtoolsOverlay(options: DevtoolsOverlayOptions): string |
   }
 
   windowRef.customElements.define(name, DevtoolsOverlay);
+  stores.set(name, store);
+  definedStores.set(windowRef.customElements, stores);
   return name;
 }
 

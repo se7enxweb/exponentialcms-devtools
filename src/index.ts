@@ -22,7 +22,7 @@ export type {
   DevtoolsStoreOptions,
   DevtoolsSummary,
 } from './store.js';
-export { REDACTED, REDACTED_WORDS, devtoolsMiddleware, documentHash, isSecretName, operationNameOf, redactVariables } from './middleware.js';
+export { REDACTED, REDACTED_WORDS, devtoolsMiddleware, documentHash, isSecretName, isSecretValue, operationNameOf, redactVariables } from './middleware.js';
 export type { DevtoolsMiddleware, DevtoolsMiddlewareOptions } from './middleware.js';
 export { defineDevtoolsOverlay, mountDevtoolsOverlay, parseHotkey } from './overlay.js';
 export type { DevtoolsOverlayElement, DevtoolsOverlayOptions, OverlayWindowLike } from './overlay.js';

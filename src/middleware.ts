@@ -6,8 +6,32 @@
 import type { ExponentialError, Middleware, RequestContext, ResponseContext } from '@exponentialcms/client';
 import { createDevtoolsStore, type DevtoolsStore } from './store.js';
 
-/** The words of a variable name that mark a secret: its value is recorded as "[redacted]". */
-export const REDACTED_WORDS: readonly string[] = ['token', 'password', 'passwd', 'secret', 'key', 'authorization', 'cookie', 'credential', 'credentials'];
+/**
+ * The words that mark a secret variable name, anywhere in it and in any case (refreshToken, X-Api-Key, sessionid):
+ * its value is recorded as "[redacted]". Names such as "keywords" or "shipping" are redacted too; when in doubt the
+ * devtools hide a value rather than show a secret.
+ */
+export const REDACTED_WORDS: readonly string[] = [
+  'token',
+  'password',
+  'passwd',
+  'pass',
+  'pwd',
+  'secret',
+  'key',
+  'auth',
+  'authorization',
+  'cookie',
+  'credential',
+  'session',
+  'sessionid',
+  'sid',
+  'jwt',
+  'otp',
+  'pin',
+  'signature',
+  'refresh',
+];
 
 export const REDACTED = '[redacted]';
 
@@ -32,30 +56,27 @@ export interface DevtoolsMiddleware extends Middleware {
   noteResult(result: { requestId: string | undefined; errors: { extensions?: { code?: string } }[] | undefined }): void;
 }
 
-function words(name: string): string[] {
-  return name
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((w) => w !== '');
-}
-
 /**
- * Whether a variable name marks a secret: one of its words, or its end, is a secret word (apiKey, access_token, apikey).
+ * Whether a variable name marks a secret: it contains a secret word, in any case (apiKey, access_token,
+ * refreshToken, SessionID, otp).
  *
- *   isSecretName('accessToken')   // true
- *   isSecretName('keywords')      // false
+ *   isSecretName('refreshToken')   // true
+ *   isSecretName('limit')          // false
  */
 export function isSecretName(name: string, extra: readonly string[] = []): boolean {
-  const list = [...REDACTED_WORDS, ...extra.map((w) => w.toLowerCase())];
   const lower = name.toLowerCase();
-  return words(name).some((w) => list.includes(w)) || list.some((w) => lower.endsWith(w));
+  return [...REDACTED_WORDS, ...extra.map((w) => w.toLowerCase())].some((w) => w !== '' && lower.includes(w));
+}
+
+/** Whether a value looks like a credential whatever its name: an API key, a bearer header, a JWT. */
+export function isSecretValue(value: string): boolean {
+  return /^expk_/i.test(value) || /^Bearer\s/i.test(value) || /^eyJ[\w-]+\.[\w-]+\./.test(value);
 }
 
 /**
- * A copy of variables with secret values replaced by "[redacted]": by name (token, password, secret, key ...), at
- * any depth, and any string that looks like an Exponential API key (expk_...) whatever its name.
+ * A copy of variables with secret values replaced by "[redacted]": by name (token, password, secret, key, session
+ * ...), at any depth, and any string that looks like an API key (expk_...), a bearer header or a JWT whatever its
+ * name. The copy is built with own properties only, so a key such as "__proto__" never changes a prototype.
  *
  *   redactVariables({ id: 5, input: { password: 'x' } })   // { id: 5, input: { password: '[redacted]' } }
  */
@@ -64,7 +85,7 @@ export function redactVariables(value: unknown, extra: readonly string[] = [], d
     return REDACTED;
   }
   if (typeof value === 'string') {
-    return /^expk_/.test(value) || /^Bearer\s/i.test(value) ? REDACTED : value;
+    return isSecretValue(value) ? REDACTED : value;
   }
   if (Array.isArray(value)) {
     return value.map((item) => redactVariables(item, extra, depth + 1));
@@ -75,7 +96,13 @@ export function redactVariables(value: unknown, extra: readonly string[] = [], d
     }
     const out: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
-      out[key] = isSecretName(key, extra) ? REDACTED : redactVariables(item, extra, depth + 1);
+      // defineProperty: "__proto__" becomes an own property, never the prototype of the copy
+      Object.defineProperty(out, key, {
+        value: isSecretName(key, extra) ? REDACTED : redactVariables(item, extra, depth + 1),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return out;
   }
@@ -110,7 +137,7 @@ interface Payload {
   query: string | undefined;
   id: string | undefined;
   variables: unknown;
-  /** Text that identifies the request among retries (body, or the address of a GET). */
+  /** Text that identifies the request among retries (body, or the address of a GET); only its hash is kept. */
   key: string;
 }
 
@@ -203,20 +230,51 @@ export function devtoolsMiddleware(options: DevtoolsMiddlewareOptions = {}): Dev
   const now = options.now ?? Date.now;
   const store = options.store ?? createDevtoolsStore({ now });
   const extra = options.redactWords ?? [];
-  // the entry and the start of each attempt (a context is one attempt)
-  const attempts = new WeakMap<RequestContext, { id: number; started: number }>();
-  // the last entry of a request text, so a retry updates it instead of adding another (bounded)
-  const lastByKey = new Map<string, { id: number; attempt: number }>();
+  // each attempt (the client makes a new context per attempt): its entry, start and the hash of its request text
+  const attempts = new WeakMap<RequestContext, { id: number; started: number; key: string; attempt: number }>();
+  // attempts that failed and may be retried, by the hash of their request text (never the text itself), newest last;
+  // a later attempt takes one off, so each failed attempt is credited with at most one retry (bounded)
+  const failed = new Map<string, { id: number; attempt: number; status: number | undefined }[]>();
+  let failedCount = 0;
 
-  const remember = (key: string, id: number, attempt: number): void => {
-    lastByKey.delete(key);
-    lastByKey.set(key, { id, attempt });
-    if (lastByKey.size > store.limit) {
-      const oldest = lastByKey.keys().next();
-      if (!oldest.done) {
-        lastByKey.delete(oldest.value);
+  const addFailed = (key: string, item: { id: number; attempt: number; status: number | undefined }): void => {
+    const list = failed.get(key) ?? [];
+    list.push(item);
+    failed.set(key, list);
+    failedCount++;
+    while (failedCount > store.limit) {
+      const oldest = failed.keys().next();
+      if (oldest.done) {
+        break;
+      }
+      const oldList = failed.get(oldest.value) ?? [];
+      oldList.shift();
+      failedCount--;
+      if (oldList.length === 0) {
+        failed.delete(oldest.value);
       }
     }
+  };
+
+  // the failed attempt a new attempt continues: the next attempt number, or the same one after a 401 (the client
+  // signs in again and repeats the attempt); a first attempt after anything but a 401 is always a new request
+  const takeFailed = (key: string, attempt: number): number | undefined => {
+    const list = failed.get(key);
+    if (!list) {
+      return undefined;
+    }
+    for (let i = list.length - 1; i >= 0; i--) {
+      const item = list[i];
+      if (item && (attempt === item.attempt + 1 || (attempt === item.attempt && item.status === 401))) {
+        list.splice(i, 1);
+        failedCount--;
+        if (list.length === 0) {
+          failed.delete(key);
+        }
+        return item.id;
+      }
+    }
+    return undefined;
   };
 
   return {
@@ -224,18 +282,12 @@ export function devtoolsMiddleware(options: DevtoolsMiddlewareOptions = {}): Dev
     async onRequest(context) {
       const started = now();
       const payload = readPayload(context);
-      const previous = lastByKey.get(payload.key);
-      const prior = previous ? store.get(previous.id) : undefined;
-      // a retry: a later attempt of the same text, or the same attempt again after a 401 with fresh credentials
-      if (
-        previous &&
-        prior &&
-        prior.state !== 'pending' &&
-        (context.attempt > previous.attempt || (context.attempt === previous.attempt && context.attempt > 0 && prior.status === 401))
-      ) {
-        store.update(previous.id, { state: 'pending', retries: prior.retries + 1, status: undefined, durationMs: undefined });
-        attempts.set(context, { id: previous.id, started });
-        remember(payload.key, previous.id, context.attempt);
+      const key = await documentHash(payload.key);
+      const previousId = takeFailed(key, context.attempt);
+      const prior = previousId === undefined ? undefined : store.get(previousId);
+      if (previousId !== undefined && prior && prior.state !== 'pending') {
+        store.update(previousId, { state: 'pending', retries: prior.retries + 1, status: undefined, durationMs: undefined });
+        attempts.set(context, { id: previousId, started, key, attempt: context.attempt });
         return;
       }
       const id = store.add({
@@ -259,8 +311,7 @@ export function devtoolsMiddleware(options: DevtoolsMiddlewareOptions = {}): Dev
         errorCodes: [],
         errorMessage: undefined,
       });
-      attempts.set(context, { id, started });
-      remember(payload.key, id, context.attempt);
+      attempts.set(context, { id, started, key, attempt: context.attempt });
     },
     onResponse(context: ResponseContext) {
       const attempt = attempts.get(context.request);
@@ -301,6 +352,9 @@ export function devtoolsMiddleware(options: DevtoolsMiddlewareOptions = {}): Dev
             return typeof code === 'string' ? code : 'UNKNOWN';
           })
         : [];
+      // this attempt is over; a retry of it, if the client makes one, continues the same entry
+      attempts.delete(context);
+      addFailed(attempt.key, { id: attempt.id, attempt: attempt.attempt, status: entry?.status ?? error.status });
       store.update(attempt.id, {
         state: 'error',
         status: entry?.status ?? error.status,
