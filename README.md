@@ -1,5 +1,7 @@
 # @exponentialcms/devtools
 
+[![CI](https://github.com/se7enxweb/exponentialcms-devtools/actions/workflows/ci.yml/badge.svg)](https://github.com/se7enxweb/exponentialcms-devtools/actions/workflows/ci.yml) [![Live integration](https://github.com/se7enxweb/exponentialcms-devtools/actions/workflows/live.yml/badge.svg)](https://github.com/se7enxweb/exponentialcms-devtools/actions/workflows/live.yml)
+
 Developer tools for the [Exponential CMS](https://github.com/se7enxweb/exponential) TypeScript SDK, without a browser
 extension: a client middleware that records each request (operation, document hash, status, duration, retries, cache
 tags, schema hash, request id, cache state, rate limit, GraphQL error codes) into a bounded store, an `<exp-devtools>`
