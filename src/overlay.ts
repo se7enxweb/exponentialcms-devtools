@@ -11,10 +11,32 @@
 
 import { summarize, type DevtoolsComponentSummary, type DevtoolsEntry, type DevtoolsSnapshot, type DevtoolsStore } from './store.js';
 
-/** The two views of the panel: the request log, or the requests grouped by component. */
+/**
+ * The two views of the panel: the request log, or the requests grouped by component.
+ *
+ * @example
+ * ```ts
+ * import { mountDevtoolsOverlay, type DevtoolsOverlayView } from '@exponentialcms/devtools';
+ *
+ * const view: DevtoolsOverlayView = 'components';
+ * const panel = mountDevtoolsOverlay({ store: devtools.store, enabled: true });
+ * if (panel) panel.view = view;
+ * ```
+ */
 export type DevtoolsOverlayView = 'requests' | 'components';
 
-/** What the overlay needs of a window (the browser's, or one of linkedom or happy-dom). */
+/**
+ * What the overlay needs of a window (the browser's, or one of linkedom or happy-dom).
+ *
+ * @example
+ * ```ts
+ * import { mountDevtoolsOverlay, type OverlayWindowLike } from '@exponentialcms/devtools';
+ *
+ * // in a test: a window of linkedom or happy-dom instead of the browser's
+ * declare const testWindow: OverlayWindowLike;
+ * const panel = mountDevtoolsOverlay({ store: devtools.store, enabled: true, window: testWindow });
+ * ```
+ */
 export interface OverlayWindowLike {
   customElements: CustomElementRegistry;
   HTMLElement: typeof HTMLElement;
@@ -23,6 +45,22 @@ export interface OverlayWindowLike {
   removeEventListener(type: 'keydown', listener: (event: KeyboardEvent) => void): void;
 }
 
+/**
+ * Options of {@link defineDevtoolsOverlay} and {@link mountDevtoolsOverlay}.
+ *
+ * @example
+ * ```ts
+ * import { mountDevtoolsOverlay, type DevtoolsOverlayOptions } from '@exponentialcms/devtools';
+ *
+ * const options: DevtoolsOverlayOptions = {
+ *   store: devtools.store,
+ *   enabled: process.env.NODE_ENV !== 'production',
+ *   hotkey: 'Ctrl+Shift+D',
+ *   rows: 100,
+ * };
+ * mountDevtoolsOverlay(options);
+ * ```
+ */
 export interface DevtoolsOverlayOptions {
   /** The store the middleware writes to. */
   store: DevtoolsStore;
@@ -41,7 +79,18 @@ export interface DevtoolsOverlayOptions {
   rows?: number;
 }
 
-/** The element: `open`, `toggle()`, the view, and the entry shown in detail. */
+/**
+ * The element: `open`, `toggle()`, the view, and the entry shown in detail.
+ *
+ * @example
+ * ```ts
+ * import { mountDevtoolsOverlay } from '@exponentialcms/devtools';
+ *
+ * const panel = mountDevtoolsOverlay({ store: devtools.store, enabled: true });
+ * panel?.toggle(true);
+ * panel?.select(devtools.store.snapshot().entries.at(-1)?.id);
+ * ```
+ */
 export interface DevtoolsOverlayElement extends HTMLElement {
   open: boolean;
   /** "requests" (the log, the default) or "components" (per component: requests, tags, schema, request id, errors). */
@@ -62,7 +111,12 @@ interface Hotkey {
 /**
  * Reads "Alt+Shift+E" into its modifiers and key; throws on a key it cannot read.
  *
- *   parseHotkey('Ctrl+Shift+D')   // { ctrl: true, shift: true, alt: false, meta: false, key: 'd' }
+ * @example
+ * ```ts
+ * import { parseHotkey } from '@exponentialcms/devtools';
+ *
+ * parseHotkey('Ctrl+Shift+D'); // { ctrl: true, shift: true, alt: false, meta: false, key: 'd' }
+ * ```
  */
 export function parseHotkey(text: string): Hotkey {
   const parts = text.split('+').map((p) => p.trim().toLowerCase()).filter((p) => p !== '');
@@ -163,9 +217,13 @@ function rateText(entry: Readonly<DevtoolsEntry>): string {
  * Defines `<exp-devtools>` (or `<prefix-devtools>`) for a store and returns its tag name; returns undefined and
  * defines nothing when `enabled` is false. Put the element on the page yourself, or use mountDevtoolsOverlay().
  *
- *   import { defineDevtoolsOverlay } from '@exponentialcms/devtools';
- *   defineDevtoolsOverlay({ store: devtools.store, enabled: import.meta.env.DEV });
- *   document.body.append(document.createElement('exp-devtools'));
+ * @example
+ * ```ts
+ * import { defineDevtoolsOverlay } from '@exponentialcms/devtools';
+ *
+ * const tag = defineDevtoolsOverlay({ store: devtools.store, enabled: process.env.NODE_ENV !== 'production' });
+ * if (tag) document.body.append(document.createElement(tag));
+ * ```
  */
 export function defineDevtoolsOverlay(options: DevtoolsOverlayOptions): string | undefined {
   if (options.enabled !== true) {
@@ -538,7 +596,12 @@ export function defineDevtoolsOverlay(options: DevtoolsOverlayOptions): string |
  * Defines the overlay and puts one on the page (at the end of the body); returns it, or undefined when `enabled` is
  * false. Calling it again returns the element already there.
  *
- *   mountDevtoolsOverlay({ store: devtools.store, enabled: process.env.NODE_ENV !== 'production' });
+ * @example
+ * ```ts
+ * import { mountDevtoolsOverlay } from '@exponentialcms/devtools';
+ *
+ * mountDevtoolsOverlay({ store: devtools.store, enabled: process.env.NODE_ENV !== 'production' });
+ * ```
  */
 export function mountDevtoolsOverlay(options: DevtoolsOverlayOptions): DevtoolsOverlayElement | undefined {
   const name = defineDevtoolsOverlay(options);

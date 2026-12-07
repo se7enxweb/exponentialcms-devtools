@@ -10,6 +10,14 @@ import { createDevtoolsStore, type DevtoolsStore } from './store.js';
  * The words that mark a secret variable name, anywhere in it and in any case (refreshToken, X-Api-Key, sessionid):
  * its value is recorded as "[redacted]". Names such as "keywords" or "shipping" are redacted too; when in doubt the
  * devtools hide a value rather than show a secret.
+ *
+ * @example
+ * ```ts
+ * import { REDACTED_WORDS, devtoolsMiddleware } from '@exponentialcms/devtools';
+ *
+ * console.log(REDACTED_WORDS.includes('token')); // true
+ * const devtools = devtoolsMiddleware({ captureVariables: true, redactWords: ['iban', 'birthdate'] });
+ * ```
  */
 export const REDACTED_WORDS: readonly string[] = [
   'token',
@@ -33,8 +41,30 @@ export const REDACTED_WORDS: readonly string[] = [
   'refresh',
 ];
 
+/**
+ * The text that stands in for a secret value in recorded variables and labels.
+ *
+ * @example
+ * ```ts
+ * import { REDACTED, redactVariables } from '@exponentialcms/devtools';
+ *
+ * const copy = redactVariables({ password: 'hunter2' }) as { password: string };
+ * console.log(copy.password === REDACTED); // true
+ * ```
+ */
 export const REDACTED = '[redacted]';
 
+/**
+ * Options of {@link devtoolsMiddleware}.
+ *
+ * @example
+ * ```ts
+ * import { createDevtoolsStore, devtoolsMiddleware, type DevtoolsMiddlewareOptions } from '@exponentialcms/devtools';
+ *
+ * const options: DevtoolsMiddlewareOptions = { store: createDevtoolsStore({ limit: 50 }), captureVariables: true };
+ * const devtools = devtoolsMiddleware(options);
+ * ```
+ */
 export interface DevtoolsMiddlewareOptions {
   /** The store to write to (default: a new one; read it as `middleware.store`). */
   store?: DevtoolsStore;
@@ -46,7 +76,19 @@ export interface DevtoolsMiddlewareOptions {
   now?: () => number;
 }
 
-/** The middleware, with the store it writes to and a way to add what only the caller sees. */
+/**
+ * The middleware, with the store it writes to and a way to add what only the caller sees.
+ *
+ * @example
+ * ```ts
+ * import { createClient } from '@exponentialcms/client';
+ * import { devtoolsMiddleware, type DevtoolsMiddleware } from '@exponentialcms/devtools';
+ *
+ * const devtools: DevtoolsMiddleware = devtoolsMiddleware();
+ * const client = createClient({ url: 'https://www.example.com', middleware: [devtools] });
+ * devtools.noteResult(await client.execute('{ node(urlAlias: "") { name } }', {}, { allowPartial: true }));
+ * ```
+ */
 export interface DevtoolsMiddleware extends Middleware {
   readonly store: DevtoolsStore;
   /**
@@ -60,15 +102,31 @@ export interface DevtoolsMiddleware extends Middleware {
  * Whether a variable name marks a secret: it contains a secret word, in any case (apiKey, access_token,
  * refreshToken, SessionID, otp).
  *
- *   isSecretName('refreshToken')   // true
- *   isSecretName('limit')          // false
+ * @example
+ * ```ts
+ * import { isSecretName } from '@exponentialcms/devtools';
+ *
+ * isSecretName('refreshToken'); // true
+ * isSecretName('limit'); // false
+ * isSecretName('iban', ['iban']); // true
+ * ```
  */
 export function isSecretName(name: string, extra: readonly string[] = []): boolean {
   const lower = name.toLowerCase();
   return [...REDACTED_WORDS, ...extra.map((w) => w.toLowerCase())].some((w) => w !== '' && lower.includes(w));
 }
 
-/** Whether a value looks like a credential whatever its name: an API key, a bearer header, a JWT. */
+/**
+ * Whether a value looks like a credential whatever its name: an API key, a bearer header, a JWT.
+ *
+ * @example
+ * ```ts
+ * import { isSecretValue } from '@exponentialcms/devtools';
+ *
+ * isSecretValue('Bearer abc.def.ghi'); // true
+ * isSecretValue('news'); // false
+ * ```
+ */
 export function isSecretValue(value: string): boolean {
   return /^expk_/i.test(value) || /^Bearer\s/i.test(value) || /^eyJ[\w-]+\.[\w-]+\./.test(value);
 }
@@ -78,7 +136,12 @@ export function isSecretValue(value: string): boolean {
  * ...), at any depth, and any string that looks like an API key (expk_...), a bearer header or a JWT whatever its
  * name. The copy is built with own properties only, so a key such as "__proto__" never changes a prototype.
  *
- *   redactVariables({ id: 5, input: { password: 'x' } })   // { id: 5, input: { password: '[redacted]' } }
+ * @example
+ * ```ts
+ * import { redactVariables } from '@exponentialcms/devtools';
+ *
+ * redactVariables({ id: 5, input: { password: 'x' } }); // { id: 5, input: { password: '[redacted]' } }
+ * ```
  */
 export function redactVariables(value: unknown, extra: readonly string[] = [], depth = 0): unknown {
   if (depth > 20) {
@@ -122,7 +185,12 @@ function fnv1a(text: string, seed: number): string {
  * The first 16 hex digits of the SHA-256 of a document (Web Crypto); where there is none (an old browser over
  * plain http), two FNV-1a hashes, which are not cryptographic but tell documents apart as well.
  *
- *   await documentHash('{ node(id: 2) { name } }')   // '5f0c...'
+ * @example
+ * ```ts
+ * import { documentHash } from '@exponentialcms/devtools';
+ *
+ * const hash = await documentHash('{ node(id: 2) { name } }'); // 16 hex digits
+ * ```
  */
 export async function documentHash(text: string): Promise<string> {
   const subtle = globalThis.crypto?.subtle;
@@ -180,7 +248,13 @@ function readPayload(context: RequestContext): Payload {
 /**
  * The name of the first operation of a document, when it has one (comments, strings and fragments skipped).
  *
- *   operationNameOf('query Page($id: Int) { node(id: $id) { name } }')   // 'Page'
+ * @example
+ * ```ts
+ * import { operationNameOf } from '@exponentialcms/devtools';
+ *
+ * operationNameOf('query Page($id: Int) { node(id: $id) { name } }'); // 'Page'
+ * operationNameOf('{ node(id: 2) { name } }'); // undefined
+ * ```
  */
 export function operationNameOf(query: string): string | undefined {
   const text = query.replace(/"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"/g, '""').replace(/#[^\n\r]*/g, ' ');
@@ -210,7 +284,12 @@ const META_MAX = 120;
  * non-empty strings: cut to 120 characters, and "[redacted]" when one looks like a credential. The field is read
  * structurally, so a client without `meta` simply gives none.
  *
- *   metaOf({ meta: { component: 'ArticleList', label: 'news' } })   // { component: 'ArticleList', label: 'news' }
+ * @example
+ * ```ts
+ * import { metaOf } from '@exponentialcms/devtools';
+ *
+ * metaOf({ meta: { component: 'ArticleList', label: 'news' } }); // { component: 'ArticleList', label: 'news' }
+ * ```
  */
 export function metaOf(context: object): { component?: string; label?: string } {
   const meta = (context as { meta?: unknown }).meta;
@@ -247,9 +326,15 @@ function tagsOf(headers: Headers): string[] {
  * `meta.component` and `meta.label` of a request (`client.execute(doc, vars, { meta: { component: 'Menu' } })`)
  * are kept with it, so the overlay and groupByComponent() can show what each component asked for.
  *
- *   const devtools = devtoolsMiddleware();
- *   const client = createClient({ url, middleware: [devtools] });
- *   devtools.store.subscribe((s) => console.table(s.entries));
+ * @example
+ * ```ts
+ * import { createClient } from '@exponentialcms/client';
+ * import { devtoolsMiddleware } from '@exponentialcms/devtools';
+ *
+ * const devtools = devtoolsMiddleware();
+ * const client = createClient({ url: 'https://www.example.com', middleware: [devtools] });
+ * devtools.store.subscribe((s) => console.table(s.entries));
+ * ```
  */
 export function devtoolsMiddleware(options: DevtoolsMiddlewareOptions = {}): DevtoolsMiddleware {
   const now = options.now ?? Date.now;

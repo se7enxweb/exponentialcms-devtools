@@ -21,7 +21,24 @@ import {
   type FetchLike,
 } from '@exponentialcms/client';
 
-/** What the command line needs of the world: output, stdin, files and the network. */
+/**
+ * What the command line needs of the world: output, stdin, files and the network. Tests pass their own; the
+ * `exponential-devtools` bin passes Node's process, files and stdin.
+ *
+ * @example
+ * ```ts
+ * import { main, type CliIo } from '@exponentialcms/devtools/cli';
+ *
+ * const out: string[] = [];
+ * const io: CliIo = {
+ *   stdout: (text) => out.push(text),
+ *   stderr: (text) => out.push(text),
+ *   readStdin: async () => new Uint8Array(),
+ *   readFile: async () => '',
+ * };
+ * const code = await main(['--help'], {}, io);
+ * ```
+ */
 export interface CliIo {
   stdout(text: string): void;
   stderr(text: string): void;
@@ -42,6 +59,16 @@ export interface CliIo {
   now?(): number;
 }
 
+/**
+ * The help text of the command line (`exponential-devtools --help`): commands, options and exit codes.
+ *
+ * @example
+ * ```ts
+ * import { USAGE } from '@exponentialcms/devtools/cli';
+ *
+ * console.log(USAGE);
+ * ```
+ */
 export const USAGE = `Usage: exponential-devtools <command> [options]
 
 Commands:
@@ -68,20 +95,62 @@ Options:
 A key is never an argument: use --key-file or EXPONENTIAL_API_KEY. Addresses must be https, except localhost,
 127.0.0.0/8 and [::1]. Exit codes: 0 done, 1 the site said no, 2 a usage error, 130 stopped with Ctrl+C.`;
 
-/** The subscription `events` runs unless --query or --file gives another. */
+/**
+ * The subscription `events` runs unless --query or --file gives another.
+ *
+ * @example
+ * ```ts
+ * import { EVENTS_DOCUMENT } from '@exponentialcms/devtools/cli';
+ *
+ * console.log(EVENTS_DOCUMENT.startsWith('subscription')); // true
+ * ```
+ */
 export const EVENTS_DOCUMENT = `subscription ExponentialDevtoolsEvents {
   contentEvents { id event time objectId classIdentifier name language mainNodeId nodeIds parentNodeIds }
 }`;
 
+/**
+ * The query `ping` sends: the siteaccess, its languages and the schema hash.
+ *
+ * @example
+ * ```ts
+ * import { PING_DOCUMENT } from '@exponentialcms/devtools/cli';
+ *
+ * const result = await client.execute(PING_DOCUMENT);
+ * ```
+ */
 export const PING_DOCUMENT = 'query ExponentialDevtoolsPing { siteaccess { name languages schemaHash } }';
 
+/**
+ * The query `tags` sends for a node page; the cache tags come from the answer's header, not from its data.
+ *
+ * @example
+ * ```ts
+ * import { TAGS_DOCUMENT } from '@exponentialcms/devtools/cli';
+ *
+ * const result = await client.execute(TAGS_DOCUMENT, { urlAlias: 'news', language: 'eng-GB' });
+ * console.log(result.cacheTags);
+ * ```
+ */
 export const TAGS_DOCUMENT = `query ExponentialDevtoolsTags($urlAlias: String, $language: String) {
   node(urlAlias: $urlAlias, language: $language) { id name url }
 }`;
 
 class UsageError extends Error {}
 
-/** The exit code of a command stopped with Ctrl+C (128 + SIGINT), as shells expect. */
+/**
+ * The exit code of a command stopped with Ctrl+C (128 + SIGINT), as shells expect.
+ *
+ * @example
+ * ```ts
+ * import { EXIT_INTERRUPTED, main } from '@exponentialcms/devtools/cli';
+ *
+ * const controller = new AbortController();
+ * const running = main(['events', 'https://www.example.com'], process.env, { ...io, signal: controller.signal });
+ * controller.abort();
+ * if ((await running) === EXIT_INTERRUPTED) console.log('stopped');
+ * ```
+ */
 export const EXIT_INTERRUPTED = 130;
 
 /** How many arguments each command takes after its name. */
@@ -101,8 +170,14 @@ const SECRET_FLAGS = /^--?(key|api-key|apikey|token|secret|password|bearer)(=|$)
 /**
  * Checks an address: https, or http on localhost; no user name or password in it. Returns it normalized.
  *
- *   checkUrl('https://www.example.com/')   // 'https://www.example.com'
- *   checkUrl('http://www.example.com')     // throws: only localhost may use http
+ * @example
+ * ```ts
+ * import { checkUrl } from '@exponentialcms/devtools/cli';
+ *
+ * checkUrl('https://www.example.com/'); // 'https://www.example.com'
+ * checkUrl('http://localhost:8080'); // 'http://localhost:8080'
+ * // checkUrl('http://www.example.com') throws: only localhost may use http
+ * ```
  */
 export function checkUrl(text: string | undefined): string {
   if (!text) {
@@ -141,7 +216,13 @@ function rateText(rate: ClientResult<unknown>['rateLimit']): string {
  * Runs the command line and returns the exit code: 0 done, 1 the site said no (errors, a bad signature), 2 a usage
  * error.
  *
- *   const code = await main(['ping', 'https://www.example.com', '--json'], process.env, io);
+ * @example
+ * ```ts
+ * import { main } from '@exponentialcms/devtools/cli';
+ *
+ * const code = await main(['ping', 'https://www.example.com', '--json'], process.env, io);
+ * process.exitCode = code;
+ * ```
  */
 export async function main(argv: string[], env: Record<string, string | undefined>, io: CliIo): Promise<number> {
   const now = io.now ?? Date.now;

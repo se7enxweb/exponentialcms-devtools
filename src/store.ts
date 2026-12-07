@@ -4,14 +4,37 @@
  * and browsers alike.
  */
 
-/** The rate-limit headers of an answer (X-RateLimit-Limit, -Remaining, -Reset). */
+/**
+ * The rate-limit headers of an answer (X-RateLimit-Limit, -Remaining, -Reset).
+ *
+ * @example
+ * ```ts
+ * import { createDevtoolsStore } from '@exponentialcms/devtools';
+ *
+ * const store = createDevtoolsStore();
+ * const last = store.snapshot().entries.at(-1);
+ * if (last?.rateLimit.remaining === 0) console.warn(`rate limited for ${last.rateLimit.resetSeconds ?? '?'} s`);
+ * ```
+ */
 export interface DevtoolsRateLimit {
   limit: number | undefined;
   remaining: number | undefined;
   resetSeconds: number | undefined;
 }
 
-/** One request as the devtools recorded it. */
+/**
+ * One request as the devtools recorded it.
+ *
+ * @example
+ * ```ts
+ * import type { DevtoolsEntry } from '@exponentialcms/devtools';
+ *
+ * function line(entry: Readonly<DevtoolsEntry>): string {
+ *   return `${entry.operationName ?? entry.documentHash ?? '?'} ${entry.status ?? '-'} ${entry.durationMs ?? '-'} ms`;
+ * }
+ * devtools.store.snapshot().entries.forEach((e) => console.log(line(e)));
+ * ```
+ */
 export interface DevtoolsEntry {
   /** Increasing number of the entry in this store. */
   id: number;
@@ -51,7 +74,16 @@ export interface DevtoolsEntry {
   label?: string;
 }
 
-/** Something worth a look that is not a single request. */
+/**
+ * Something worth a look that is not a single request: a schema that changed under a running app, a cleared log.
+ *
+ * @example
+ * ```ts
+ * for (const event of devtools.store.snapshot().events) {
+ *   if (event.type === 'schema-changed') console.warn(event.message);
+ * }
+ * ```
+ */
 export interface DevtoolsEvent {
   time: number;
   level: 'info' | 'warning';
@@ -61,7 +93,15 @@ export interface DevtoolsEvent {
   current?: string;
 }
 
-/** A copy of the store's state at one moment. */
+/**
+ * A copy of the store's state at one moment.
+ *
+ * @example
+ * ```ts
+ * const { entries, dropped, limit, schemaHash } = devtools.store.snapshot();
+ * console.log(`${entries.length} of ${limit} kept, ${dropped} dropped, schema ${schemaHash ?? 'unknown'}`);
+ * ```
+ */
 export interface DevtoolsSnapshot {
   /** Oldest first. */
   entries: readonly Readonly<DevtoolsEntry>[];
@@ -74,8 +114,31 @@ export interface DevtoolsSnapshot {
   limit: number;
 }
 
+/**
+ * A function that the store calls with a fresh snapshot after every change (see `DevtoolsStore.subscribe`).
+ *
+ * @example
+ * ```ts
+ * import type { DevtoolsListener } from '@exponentialcms/devtools';
+ *
+ * const log: DevtoolsListener = (snapshot) => console.log(`${snapshot.entries.length} requests`);
+ * const stop = devtools.store.subscribe(log);
+ * stop();
+ * ```
+ */
 export type DevtoolsListener = (snapshot: DevtoolsSnapshot) => void;
 
+/**
+ * Options of {@link createDevtoolsStore}.
+ *
+ * @example
+ * ```ts
+ * import { createDevtoolsStore, type DevtoolsStoreOptions } from '@exponentialcms/devtools';
+ *
+ * const options: DevtoolsStoreOptions = { limit: 500, eventLimit: 20 };
+ * const store = createDevtoolsStore(options);
+ * ```
+ */
 export interface DevtoolsStoreOptions {
   /** How many requests to keep (default 200; the oldest go first). */
   limit?: number;
@@ -85,8 +148,38 @@ export interface DevtoolsStoreOptions {
   now?: () => number;
 }
 
+/**
+ * A request as it is added to the store: an entry without its id (the store gives it one).
+ *
+ * @example
+ * ```ts
+ * import { createDevtoolsStore, type DevtoolsEntryInit } from '@exponentialcms/devtools';
+ *
+ * const init: DevtoolsEntryInit = {
+ *   startedAt: Date.now(), state: 'pending', method: 'POST', endpoint: 'https://www.example.com/api/graphql',
+ *   operationName: 'Page', documentHash: undefined, persistedId: undefined, status: undefined, durationMs: undefined,
+ *   retries: 0, cacheTags: [], schemaHash: undefined, requestId: undefined, cacheState: undefined,
+ *   rateLimit: { limit: undefined, remaining: undefined, resetSeconds: undefined },
+ *   errorKind: undefined, errorCodes: [], errorMessage: undefined,
+ * };
+ * const store = createDevtoolsStore();
+ * const id = store.add(init);
+ * store.update(id, { state: 'done', status: 200, durationMs: 42 });
+ * ```
+ */
 export type DevtoolsEntryInit = Omit<DevtoolsEntry, 'id'>;
 
+/**
+ * The bounded store of requests and events that the middleware writes to and the overlay reads from. Made by
+ * {@link createDevtoolsStore}, or by `devtoolsMiddleware()` (as `devtools.store`).
+ *
+ * @example
+ * ```ts
+ * const entry = devtools.store.findByRequestId('a1b2c3');
+ * if (entry) console.log(entry.operationName, entry.cacheTags);
+ * devtools.store.clear();
+ * ```
+ */
 export interface DevtoolsStore {
   readonly limit: number;
   /** Adds a request and returns its id. */
@@ -117,10 +210,17 @@ function copyEntry(entry: DevtoolsEntry): DevtoolsEntry {
 }
 
 /**
- * Creates the store the middleware writes to and the overlay reads from.
+ * Creates the store the middleware writes to and the overlay reads from. One store can be shared by the
+ * middleware of several clients.
  *
- *   const store = createDevtoolsStore({ limit: 100 });
- *   const stop = store.subscribe((s) => console.log(s.entries.length));
+ * @example
+ * ```ts
+ * import { createDevtoolsStore, devtoolsMiddleware } from '@exponentialcms/devtools';
+ *
+ * const store = createDevtoolsStore({ limit: 100 });
+ * const middleware = devtoolsMiddleware({ store });
+ * const stop = store.subscribe((s) => console.log(s.entries.length));
+ * ```
  */
 export function createDevtoolsStore(options: DevtoolsStoreOptions = {}): DevtoolsStore {
   const limit = positive(options.limit, 200);
@@ -231,7 +331,17 @@ export function createDevtoolsStore(options: DevtoolsStoreOptions = {}): Devtool
   };
 }
 
-/** What one component asked for: its requests, the cache tags, schema hashes and request ids of their answers. */
+/**
+ * What one component asked for: its requests, the cache tags, schema hashes and request ids of their answers.
+ *
+ * @example
+ * ```ts
+ * import { groupByComponent, type DevtoolsComponentSummary } from '@exponentialcms/devtools';
+ *
+ * const failing: DevtoolsComponentSummary[] = groupByComponent(devtools.store).filter((c) => c.errors > 0);
+ * for (const c of failing) console.warn(c.component ?? '(no component)', c.lastError, c.lastRequestId);
+ * ```
+ */
 export interface DevtoolsComponentSummary {
   /** The component (`meta.component`); undefined collects the requests that named none. */
   component: string | undefined;
@@ -264,12 +374,17 @@ export interface DevtoolsComponentSummary {
  * The component seen most recently comes first; requests without a component come last, as `component:
  * undefined`.
  *
- *   const client = createClient({ url, middleware: [devtools] });
- *   await client.execute(doc, vars, { meta: { component: 'ArticleList' } });
- *   const [list] = groupByComponent(devtools.store);
- *   list.component      // 'ArticleList'
- *   list.cacheTags      // ['ez-all', 'c87', 'p2']
- *   list.lastRequestId  // 'a1b2c3'
+ * @example
+ * ```ts
+ * import { createClient } from '@exponentialcms/client';
+ * import { devtoolsMiddleware, groupByComponent } from '@exponentialcms/devtools';
+ *
+ * const devtools = devtoolsMiddleware();
+ * const client = createClient({ url: 'https://www.example.com', middleware: [devtools] });
+ * await client.execute('{ node(urlAlias: "") { name } }', {}, { meta: { component: 'ArticleList' } });
+ * const [list] = groupByComponent(devtools.store);
+ * console.log(list?.component, list?.cacheTags, list?.lastRequestId); // 'ArticleList', ['ez-all', ...], 'a1b2c3'
+ * ```
  */
 export function groupByComponent(source: DevtoolsSnapshot | Pick<DevtoolsStore, 'snapshot'>): DevtoolsComponentSummary[] {
   const snap = 'snapshot' in source ? source.snapshot() : source;
@@ -347,7 +462,17 @@ export function groupByComponent(source: DevtoolsSnapshot | Pick<DevtoolsStore, 
     }));
 }
 
-/** The summary of a snapshot: what is slow, what is asked for most, what fails. */
+/**
+ * The summary of a snapshot: what is slow, what is asked for most, what fails.
+ *
+ * @example
+ * ```ts
+ * import { summarize, type DevtoolsSummary } from '@exponentialcms/devtools';
+ *
+ * const summary: DevtoolsSummary = summarize(devtools.store);
+ * console.log(`${summary.count} requests, ${summary.errors} failed, ${summary.averageMs ?? '-'} ms on average`);
+ * ```
+ */
 export interface DevtoolsSummary {
   count: number;
   pending: number;
@@ -380,7 +505,14 @@ function ranked(counts: Map<string, number>, top: number): { key: string; count:
 /**
  * Sums up a snapshot (or the store itself): the slowest requests, the most frequent tags, the errors.
  *
- *   const { slowest, tags, errorCodes } = summarize(store, { top: 3 });
+ * @example
+ * ```ts
+ * import { summarize } from '@exponentialcms/devtools';
+ *
+ * const { slowest, tags, errorCodes } = summarize(devtools.store, { top: 3 });
+ * console.table(slowest.map((e) => ({ operation: e.operationName, ms: e.durationMs })));
+ * console.log(tags, errorCodes);
+ * ```
  */
 export function summarize(source: DevtoolsSnapshot | Pick<DevtoolsStore, 'snapshot'>, options: { top?: number } = {}): DevtoolsSummary {
   const snap = 'snapshot' in source ? source.snapshot() : source;
