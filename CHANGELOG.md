@@ -1,7 +1,15 @@
 # Changelog
 
-## 1.0.0 (not released yet)
+## Unreleased
 
+The first release on npm. The GitHub tag v1.0.0 marks an earlier state of this work and was never published
+to npm; everything since the start of the package is listed here.
+
+- Updated: The license expression is `MIT OR LGPL-2.1-or-later OR GPL-2.0-or-later`, in that order everywhere.
+  LICENSING.md explains the choice, the texts are in the root (LICENSE-*) and in LICENSES/ with REUSE.toml, so
+  GitHub and npm both detect the licenses.
+- Added: CONTRIBUTING.md, and the release workflow: a tag `v<version>` on main publishes the package to npm with
+  provenance after the release gates (metadata, license, docs, npm pack contents, publint, Are the types wrong?).
 - Added: per-component inspection: the middleware records `meta.component` and `meta.label` of a request
   (`RequestOptions.meta` of the client, never sent to the server); `groupByComponent()` and `summarize().components`
   give per component its requests, the union of cache tags, the schema hashes, the last request id and the errors;
