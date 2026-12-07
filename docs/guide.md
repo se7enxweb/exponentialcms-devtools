@@ -32,6 +32,9 @@ export const client = createClient({
 Several clients (two siteaccesses, a server and a browser client in the same dev server) can share one store:
 
 ```ts
+import { createClient } from '@exponentialcms/client';
+import { createDevtoolsStore, devtoolsMiddleware } from '@exponentialcms/devtools';
+
 const store = createDevtoolsStore({ limit: 500 });
 const site = createClient({ url, siteaccess: 'site', middleware: [devtoolsMiddleware({ store })] });
 const eng = createClient({ url, siteaccess: 'eng', middleware: [devtoolsMiddleware({ store })] });
@@ -67,6 +70,8 @@ With `allowPartial: true` the client returns errors instead of throwing, so the 
 the result over:
 
 ```ts
+const document = 'query Page($id: Int) { node(id: $id) { name } }';
+const variables = { id: 2 };
 const result = await client.execute(document, variables, { allowPartial: true });
 devtools?.noteResult(result);
 ```
@@ -76,6 +81,8 @@ devtools?.noteResult(result);
 Variables stay out of the store by default. Turn them on when you need them:
 
 ```ts
+import { devtoolsMiddleware } from '@exponentialcms/devtools';
+
 devtoolsMiddleware({ captureVariables: true, redactWords: ['iban', 'ssn'] });
 ```
 
@@ -90,6 +97,8 @@ never change a prototype. Files are recorded as `null` (as the client sends them
 ## Reading the store in code
 
 ```ts
+import { summarize } from '@exponentialcms/devtools';
+
 const stop = devtools.store.subscribe((snapshot) => {
   const last = snapshot.entries[snapshot.entries.length - 1];
   if (last?.state === 'error') console.warn(last.operationName, last.errorCodes, last.requestId);
@@ -111,13 +120,16 @@ what a page cost.
 import { mountDevtoolsOverlay } from '@exponentialcms/devtools';
 
 if (devtools) {
-  mountDevtoolsOverlay({ store: devtools.store, enabled: import.meta.env.DEV });
+  mountDevtoolsOverlay({ store: devtools.store, enabled: process.env.NODE_ENV !== 'production' });
+  // Vite: enabled: import.meta.env.DEV
 }
 ```
 
 Or define the element and place it yourself:
 
 ```ts
+import { defineDevtoolsOverlay } from '@exponentialcms/devtools';
+
 defineDevtoolsOverlay({ store: devtools.store, enabled: true, prefix: 'my-app', hotkey: 'Ctrl+Shift+D' });
 document.body.append(document.createElement('my-app-devtools'));
 ```
@@ -236,6 +248,7 @@ event feed and exits with 130.
 `main(argv, env, io)` is the command line as a function:
 
 ```ts
+import fs from 'node:fs';
 import { main } from '@exponentialcms/devtools/cli';
 
 let out = '';
