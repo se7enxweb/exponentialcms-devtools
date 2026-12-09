@@ -1,6 +1,6 @@
 {
   "name": "@exponentialcms/devtools",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "Developer tools for the Exponential CMS TypeScript SDK, without a browser extension: a client middleware that records each request (cache tags, schema hash, request id, cache state, rate limit, error codes), an overlay element for development, and the exponential-devtools command line.",
   "keywords": [
     "exponential",
@@ -77,7 +77,7 @@
     "prepack": "npm run build"
   },
   "peerDependencies": {
-    "@exponentialcms/client": "^1.0.0"
+    "@exponentialcms/client": "^1.0.2"
   },
   "publishConfig": {
     "access": "public",
@@ -85,7 +85,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@exponentialcms/client": "github:se7enxweb/exponentialcms-client#52f5c380db4fa626d5d1f5c5e5f1d897bdd04459",
+    "@exponentialcms/client": "^1.0.2",
     "@types/node": "20.19.43",
     "eslint": "10.16.0",
     "linkedom": "0.18.15",

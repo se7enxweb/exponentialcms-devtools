@@ -10,9 +10,6 @@ and CommonJS, Node 20+, no runtime dependencies.
 
 ## Install
 
-> Not on npm yet: until the first release, install it from GitHub
-> (`npm i -D github:se7enxweb/exponentialcms-devtools`).
-
 ```bash
 npm i @exponentialcms/devtools
 ```
