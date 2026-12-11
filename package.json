@@ -1,6 +1,6 @@
 {
   "name": "@exponentialcms/devtools",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Developer tools for the Exponential CMS TypeScript SDK, without a browser extension: a client middleware that records each request (cache tags, schema hash, request id, cache state, rate limit, error codes), an overlay element for development, and the exponential-devtools command line.",
   "keywords": [
     "exponential",
